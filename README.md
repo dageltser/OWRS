@@ -9,7 +9,7 @@ One small Node.js program. It serves the website in `site/` and looks up local d
 3. Install Node.js 22 or newer on the machine that will host the site.
 4. In this folder, copy `.env.example` to `.env` and fill in the two keys and your contact address.
 5. Run `npm ci`, then `npm start`. Open http://localhost:8080
-6. Point your domain at the machine, with https in front (your host's own https, Caddy or nginx). If that adds `X-Forwarded-For`, set `TRUST_PROXY=1`. **Don't skip this.** Without it every visitor looks like one person, and the whole site shares 20 lookups a day.
+6. Point your domain at the machine, with https in front (your host's own https, Caddy or nginx). If that adds `X-Forwarded-For`, set `TRUST_PROXY=1`. On Render, also set `CLIENT_IP_HEADER=cf-connecting-ip`. **Don't skip this.** Without it every visitor looks like one person, and the whole site shares 20 lookups a day.
 7. Run `npm run test:live`. It tries 50 places for real and writes `live-results.csv`.
 
 With Docker: `docker build -t water-reuse .` then `docker run -p 8080:8080 --env-file .env water-reuse`. The same image runs at any host that takes containers, so you can move whenever you like. It has no database. The `cache` folder can be deleted at any time.

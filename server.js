@@ -10,10 +10,10 @@ import net from 'node:net';
 import { find, street, isStreet, abroad } from './lib/place.js';
 import { lookup, PARTS } from './lib/jobs.js';
 import { sweep } from './lib/cache.js';
-const env = process.env, PORT = Number(env.PORT) || 8080, SITE = path.resolve(env.SITE_DIR || './site'), ORIGIN = (env.ALLOWED_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean), PER_DAY = Number(env.LOOKUPS_PER_DAY) || 20, PER_MIN = Number(env.SUGGESTIONS_PER_MINUTE) || 60, BUSY = Number(env.LOOKUPS_AT_ONCE) || 6, TRUST = env.TRUST_PROXY === '1';
+const env = process.env, PORT = Number(env.PORT) || 8080, SITE = path.resolve(env.SITE_DIR || './site'), ORIGIN = (env.ALLOWED_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean), PER_DAY = Number(env.LOOKUPS_PER_DAY) || 20, PER_MIN = Number(env.SUGGESTIONS_PER_MINUTE) || 60, BUSY = Number(env.LOOKUPS_AT_ONCE) || 6, TRUST = env.TRUST_PROXY === '1', IPH = (env.CLIENT_IP_HEADER || '').toLowerCase();
 const salt = crypto.randomBytes(16), // One IPv6 visitor usually holds a whole /64 block of addresses, so the block counts as one visitor
   block = a => { a = String(a).replace(/^::ffff:(?=\d+\.)/, ''); if (net.isIP(a) !== 6) return a; const [h, t = ''] = a.split('%')[0].split('::'), H = h ? h.split(':') : [], T = t ? t.split(':') : []; if (a.includes('::')) while (H.length + T.length < 8) H.push('0'); return [...H, ...T].slice(0, 4).map(x => parseInt(x, 16) || 0).join(':'); },
-  who = q => crypto.createHash('sha256').update(salt).update(block(TRUST && String(q.headers['x-forwarded-for'] || '').split(',').pop().trim() || q.socket.remoteAddress || '')).digest('base64').slice(0, 16);
+  who = q => crypto.createHash('sha256').update(salt).update(block(TRUST && (IPH ? String(q.headers[IPH] || '').trim() : String(q.headers['x-forwarded-for'] || '').split(',').pop().trim()) || q.socket.remoteAddress || '')).digest('base64').slice(0, 16);
 const days = new Map(), mins = new Map(), jobs = new Map();
 const spend = (m, k, max, ms) => { const t = Date.now(); let x = m.get(k); if (!x || t > x.t) m.set(k, x = { n: 0, t: t + ms }); if (x.n >= max) return false; x.n++; return true; };
 setInterval(() => { const t = Date.now(); for (const m of [days, mins]) for (const [k, x] of m) if (t > x.t) m.delete(k); for (const [k, j] of jobs) if (t - j.t > 9e5) jobs.delete(k); }, 6e4).unref(); setInterval(sweep, 864e5).unref(); sweep();
