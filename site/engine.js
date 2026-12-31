@@ -275,8 +275,8 @@ function run(inp, D, g, csv) {
       c2[8] = Math.min(c[8] * (1 - k[5]), c2[3]);
       if (n.t === 'cl') { const need = clNeed(n, D, c), mx = D['eq.clmax'], q = Z.clUse[id] = Z.clUse[id] || { kg: 0, days: 0, need: 0, v: 0 }; clOk = need <= mx + 1e-9; q.kg += Math.min(need, mx) * f / 1000; q.v += f; q.need = Math.max(q.need, need); if (clOk) { c2[3] = Math.max(0, c2[3] - c2[8]); c2[8] = 0; } else if (q.last !== d) { q.last = d; q.days++; } }
     }
-    if (F.disinf) { const L = clOk ? earned(n, hq(f), c, d) : Z4; z = { lr: z.lr.map((x, i) => x + Math.min(6, L[i])), cl: n.t === 'cl' ? clOk ? W.RESID[n.p.set] || 1 : 0 : z.cl }; }
-    if (n.t === 'gac' && z.cl) z = { lr: z.lr, cl: 0 }; // carbon takes the chlorine out
+    if (F.disinf) { const L = clOk ? earned(n, hq(f), c, d) : Z4; const was = ONCE.includes(n.t) && z.hist && z.hist[n.t] || [], now = [...was, { set: n.p.set, lr: L }], a = was.length ? joint(n.t, was) : Z4, b = was.length ? joint(n.t, now) : L.map(x => Math.min(6, x)); z = { lr: z.lr.map((x, i) => x + b[i] - a[i]), cl: n.t === 'cl' ? clOk ? W.RESID[n.p.set] || 1 : 0 : z.cl, hist: { ...z.hist, ...(ONCE.includes(n.t) ? { [n.t]: now } : {}) } }; }
+    if (n.t === 'gac' && z.cl) z = { ...z, cl: 0 }; // carbon takes the chlorine out
     const ws = f - good > 0 ? n.t === 'ro' || (F.eq && !TANKS.includes(n.t)) ? c.map((x, i) => i < 5 || i === 8 ? Math.max(0, (x * f - c2[i] * good) / (f - good)) : x) : c : null; // what a filter or membrane holds back leaves in its waste water
     for (let i = 0; i < 5; i++) { const x = (f * c[i] - good * c2[i] - (ws ? (f - good) * ws[i] : 0)) / 1000; M[i !== 1 && i !== 2 && (n.t === 'cl' || n.t === 'oz' || TANKS.includes(n.t)) ? 'broken' : 'held'][i] += x; }
     if (ws) push(wst[id] || sewerId, f - good, ws, d, pre);
@@ -389,7 +389,7 @@ function run(inp, D, g, csv) {
   Z.area = floorArea(D, g) + (px ? px.X.area * (1 + D['sp.acc'] / 100) : 0); Z.areaOut = floorArea(D, g, true); Z.sludge = Z.kgBod * D['sl.y'] + Z.kgTss;
   R.warm = tankDays(D, B, nd);
   R.path = compliance(D, g); R.germ = germ(D, g); R.eco = economics(inp, D, g, R); R.checks = conditions(inp, D, g, R); germDays(D, g, R); R.issues = issues(inp, D, g, R);
-  const has = s => R.issues.some(i => i.sev === s); R.verdict = has('fail') ? 'fail' : has('unver') ? 'unver' : R.issues.length ? 'warn' : 'pass';
+  const has = s => R.issues.some(i => i.sev === s); R.verdict = has('fail') ? 'fail' : has('unver') ? 'unver' : R.issues.some(i => i.sev !== 'note') ? 'warn' : 'pass';
   return R;
 }
 
@@ -398,6 +398,9 @@ function tankDays(D, B, nd) { let n = 0; for (let d = 0; d < Math.min(365, nd); 
 
 // True when a membrane or bioreactor comes before this unit. Chlorine earns a bacteria credit only then
 const behind = (g, id) => { const N = byId(g), seen = new Set(), w = i => ins(g, i).some(e => { const n = N[e.a]; if (!n || seen.has(n.id)) return false; seen.add(n.id); return ['mbr', 'mem', 'uf'].includes(n.t) || (isU(n.t) && w(n.id)); }); return w(id); };
+// Two UV or chlorine units in a row work as one bigger dose. The doses are added first, then credited once, so splitting a dose can't earn more
+const ONCE = ['uv', 'cl'], joint = (t, L) => { const c = L.length < 2 ? Z4 : atSet(RU.STD.credits[t], L.reduce((a, x) => a + (x.set || 0), 0)); return [0, 1, 2, 3].map(i => { const s = L.reduce((a, x) => a + Math.min(6, x.lr[i]), 0); return L.length < 2 ? s : Math.min(s, Math.max(c[i], ...L.map(x => Math.min(6, x.lr[i])))); }); };
+const credited = (g, us) => { const own = u => ({ set: u.p.set, lr: u.t === 'cl' && !behind(g, u.id) ? [...u.p.lr.slice(0, 3), 0] : u.p.lr }), P = us.filter(u => !ONCE.includes(u.t)).map(u => joint(u.t, [own(u)])); ONCE.forEach(t => { const L = us.filter(u => u.t === t).map(own); if (L.length) P.push(joint(t, L)); }); return [0, 1, 2, 3].map(i => P.reduce((a, x) => a + x[i], 0)); };
 function compliance(D, g) {
   const N = byId(g), rs = routes(g), res = [];
   // sources that share a treated tank must all meet the strictest target
@@ -405,7 +408,7 @@ function compliance(D, g) {
   const as = s => s === 'grey' && D._kg ? 'black' : s; // greywater holding kitchen water must meet the stricter target
   for (const r of rs) {
     const tt = r.ids[r.ids.length - 2], use = W.USES[N[r.end].k], us = r.ids.map(i => N[i]).filter(n => isU(n.t));
-    const lr = [0, 1, 2, 3].map(i => us.reduce((a, u) => a + (i === 3 && u.t === 'cl' && !behind(g, u.id) ? 0 : Math.min(6, u.p.lr[i])), 0));
+    const lr = credited(g, us);
     const srcs = [...new Set([...share[tt]].map(as))], tgt = [0, 1, 2, 3].map(i => Math.max(...srcs.map(s => D[`lrt.${s}.${use.io}.${i}`])));
     const worst = ['black', 'grey', 'rain'].find(s => srcs.includes(s));
     res.push({ ...r, tt, lr, tgt, ok: lr.every((x, i) => x >= tgt[i] - 1e-9), worst, mixed: share[tt].size > 1, notgt: !!use.notgt });
@@ -538,6 +541,15 @@ function byHand(D, g) {
   for (const [k, l, dir] of [['uvt.min', 'Lowest UV clarity allowed', -1], ['cl.tmin', 'Lowest temperature for chlorine credit', -1], ['cl.min', 'Chlorine to keep in stored water', -1], ['uvt.clean', '', 0]]) if (dir) { const r = W.ROWS.find(r => r.k === k); if (D[k] < r.v - 1e-9) o.push(`${l} lowered to ${D[k]}`); } return o;
 }
 
+// Values typed in that make treatment look better, or the water to treat look cleaner, than the filled-in ones
+function byType(inp, D, g) {
+  const o = [], V = k => (W.ROWS.find(r => r.k === k) || {}).v, has = s => inp.src[s];
+  g.nodes.forEach(n => { if (!isU(n.t) || n.t === 'pack') return; const up = W.P.map((q, i) => [q, i]).filter(([, i]) => n.p.rem[i] > V(n.t + '.rem.' + i) + 1e-6); if (up.length) o.push(`${label(n)} removes ${up.map(([q, i]) => `${+(n.p.rem[i] * 100).toFixed(2)}% of ${/^[A-Z]{2}/.test(W.PL[q]) ? W.PL[q] : W.PL[q].toLowerCase()} instead of ${+(V(n.t + '.rem.' + i) * 100).toFixed(2)}%`).join(', ')}`); });
+  for (const s of ['rain', 'grey', 'black']) if (has(s)) W.P.forEach(q => { const k = `q.${s}.${q}`, v = V(k); if (v > 0 && D[k] < v * .5) o.push(`${W.SN[s]} with ${W.PL[q].toLowerCase()} of ${D[k]} instead of ${v}`); });
+  for (const q of ['bod', 'tss', 'turb']) for (const m of ['avg', 'max']) { const k = `lim.${q}.${m}`, v = V(k); if (v > 0 && D[k] > v + 1e-9) o.push(`limit for ${W.PL[q].toLowerCase()} raised to ${D[k]} from ${v}`); }
+  return o;
+}
+
 function issues(inp, D, g, R) {
   const N = byId(g), I = [], add = (sev, code, id, days, msg, x) => I.push({ sev, code, node: id, days, msg, key: code + id, ...x }), lim = Math.min(3, D.capmargin) / 100 * R.nd;
   for (const id in R.unit) {
@@ -552,6 +564,14 @@ function issues(inp, D, g, R) {
   const seen = {};
   const dem = Object.values(R.end).reduce((a, e) => a + e.dem, 0), got = Object.values(R.end).reduce((a, e) => a + e.reuse, 0);
   if (!(got > 1e-6)) add('fail', 'none', null, 0, R.germ.some(x => x.none) ? 'No water delivered: germ target not met. All of it goes to the sewer.' : 'No water is reused. Check that the sources produce water, the end uses need it and the water meets its targets.'); else if (got < .02 * dem) add('fail', 'none', null, 0, `Almost no water is reused: ${(got / dem * 100).toFixed(1)}% of what the end uses need.`);
+  // Choices made on the Building screen that this design leaves out
+  const fedBy = id => routesTo(g, id), used = new Set(R.path.map(p => p.src));
+  g.nodes.filter(n => n.t === 'end' && R.end[n.id] && R.end[n.id].dem > 1e-6 && !fedBy(n.id).length).forEach(n => add('warn', 'unfed', n.id, 0, `${label(n)} isn't connected to any treated water, so it uses only mains water. Connect it, or turn it off on the Building screen.`));
+  g.nodes.filter(n => n.t === 'src' && inp.src[n.k] && !used.has(n.k)).forEach(n => add('note', 'unused', n.id, 0, `${label(n)} goes straight to a drain in this design. Connect it, or turn it off on the Building screen.`));
+  // Stored greywater and blackwater needs some chlorine left in it. Carbon takes chlorine out again
+  const bare = {}; R.path.forEach(p => { if (p.worst === 'rain' || bare[p.tt]) return; let cl = false, pk = false; p.ids.forEach(i => { const t = N[i].t; if (t === 'cl') cl = true; if (t === 'gac') cl = false; if (t === 'pack') pk = true; }); if (!cl && !pk) bare[p.tt] = 1; });
+  for (const t in bare) add('warn', 'nocl', t, 0, `No chlorine is left in ${label(N[t]).toLowerCase()}, so germs can grow back in the tank and pipes. Stored water should keep at least ${D['cl.min']} mg/L (NSF/ANSI 350). Add chlorination as the last treatment step.`);
+  const typed = R.typed = byType(inp, D, g); if (typed.length) add('warn', 'typed', null, 0, `This result depends on treatment values that were typed in: ${typed.join('; ')}. Get test results or a manufacturer's guarantee for them.`);
   // Germs: a design with no removal at all fails, whatever targets were typed
   R.path.forEach(p => { const k = 'g' + p.tt + p.src; if (!seen[k] && (p.src !== 'rain' || W.USES[N[p.end].k].io === 'in') && !p.lr.some(x => x > 0)) { seen[k] = 1; add('fail', 'nogerm', p.tt, R.nd, `${W.SN[p.src]} reaches ${label(N[p.end]).toLowerCase()} with no germ removal credit at all. Add filtration and disinfection.`); } });
   const hand = R.hand = byHand(D, g); if (hand.length) add('unver', 'hand', null, 0, `Germ removal can't be verified, because safety values were changed by hand: ${hand.join('; ')}. A regulator would have to approve them.`);
@@ -675,7 +695,11 @@ function template(k, inp, D, csv) {
     const tt = put('tt', 783, yy, { name: names + ' treated tank', p: { vol: r(dm * 1.1) } }); join(prev, tt); us.forEach(u => join(tt, E[u])); return { raw, tt };
   };
   const A = stdSeq('black', D), C = stdSeq(D._kg ? 'black' : 'grey', D), F = stdSeq('rain', D), has = s => inp.src[s] ? [s] : [];
-  if (k === 'separate') { if (S.grey) chain(['grey'], S.black ? ['laundry', 'cooling'] : ['toilet', 'laundry'], C, S.grey.y, 'Grey'); if (S.black) chain(['black'], ['toilet', 'laundry', 'cooling'], A, S.black.y, 'Black'); if (S.rain) chain(['rain'], S.grey || S.black ? ['irrigation'] : ['irrigation', 'toilet', 'laundry', 'cooling'], F, S.rain.y, 'Rain'); }
+  if (k === 'separate') { // each source gets the uses it suits best. A use nobody took goes to a source that has none, or joins the first line
+    const wet = S.grey || S.black, like = { grey: S.black ? ['laundry', 'cooling'] : ['toilet', 'laundry'], black: ['toilet', 'laundry', 'cooling'], rain: wet ? ['irrigation'] : ['irrigation', 'toilet', 'laundry', 'cooling'] }, ord = ['grey', 'black', 'rain'].filter(x => S[x]), get = {}, gone = new Set();
+    ord.forEach(x => { get[x] = like[x].filter(u => E[u] && !gone.has(u)); get[x].forEach(u => gone.add(u)); }); uses.filter(u => !gone.has(u)).forEach(u => { const x = ord.find(x => !get[x].length) || ord[0]; if (x) get[x].push(u); });
+    ord.forEach(x => chain([x], get[x], { grey: C, black: A, rain: F }[x], S[x].y, { grey: 'Grey', black: 'Black', rain: 'Rain' }[x]));
+  }
   if (k === 'cascade') { const w = has('grey').concat(has('grey').length ? [] : has('black')); const c = w.length && chain(w, ['toilet', 'laundry', 'cooling'], w[0] === 'black' ? A : C, S[w[0]].y, w[0] === 'black' ? 'Black' : 'Grey'); const n = S.rain && chain(['rain'], ['irrigation', 'toilet', 'laundry'], F, S.rain.y, 'Rain'); if (c && n) { g.edges.find(e => e.a === n.raw.id && e.p === 'waste').b = c.raw.id; } }
   if (k === 'combined') chain(on(), uses, inp.src.black ? A : C, 140, 'Combined');
   // sources that no train used go straight to a drain

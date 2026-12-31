@@ -1,4 +1,4 @@
-# Water reuse simulator: website and lookup server
+# OWRS: website and lookup server
 
 One small Node.js program. It serves the website in `site/` and looks up local data for a typed address. All water and cost calculations still run in the visitor's browser. It uses no AI service.
 
@@ -9,7 +9,7 @@ One small Node.js program. It serves the website in `site/` and looks up local d
 3. Install Node.js 22 or newer on the machine that will host the site.
 4. In this folder, copy `.env.example` to `.env` and fill in the two keys and your contact address.
 5. Run `npm ci`, then `npm start`. Open http://localhost:8080
-6. Point your domain at the machine, with https in front (your host's own https, Caddy or nginx). If that adds `X-Forwarded-For`, set `TRUST_PROXY=1`.
+6. Point your domain at the machine, with https in front (your host's own https, Caddy or nginx). If that adds `X-Forwarded-For`, set `TRUST_PROXY=1`. **Don't skip this.** Without it every visitor looks like one person, and the whole site shares 20 lookups a day.
 7. Run `npm run test:live`. It tries 50 places for real and writes `live-results.csv`.
 
 With Docker: `docker build -t water-reuse .` then `docker run -p 8080:8080 --env-file .env water-reuse`. The same image runs at any host that takes containers, so you can move whenever you like. It has no database. The `cache` folder can be deleted at any time.
@@ -37,7 +37,7 @@ Check each service's current terms before you launch.
 
 ## What it costs a month
 
-- Hosting: whatever the smallest server or container costs at your host. It needs about 256 MB of memory and 1 GB of disk.
+- Hosting: whatever the smallest server or container costs at your host. Allow 512 MB of memory and 1 GB of disk.
 - Search: 2 searches for each new utility, then none for 30 days. The free credit covers about 1,000 searches, or 500 new utilities. After that, 1 cent each.
 - Everything else is free.
 
@@ -49,10 +49,11 @@ A site counts as official if it's a .gov site for that place, or its address car
 
 ## Privacy
 
-Addresses arrive in the request body, not the web address, so they don't reach access logs. They're never written to disk. The cache is stored by weather station, utility, state, and map squares about 7 miles wide. Update `site/privacy.html` if you change a service.
+Addresses arrive in the request body, not the web address, so they don't reach access logs. They're never written to disk. The cache is stored by weather station, utility, state, and map squares about 7 miles wide. Update `site/privacy.html` and `site/credits.html` if you change a service. The US Census Bureau's terms require the notice on the credits page, so keep it.
 
 ## Keeping it running
 
+- **Odd or broken requests** get an error message and never stop the server. Pages are sent compressed, and other websites can't show yours in a frame.
 - **Is it up?** `https://your-site/api/health` answers with the hours since the last restart and errors in the last day. Point any uptime service at it, or run `npm run uptime -- https://your-site.com` on a different computer. That checks every 5 minutes, beeps when the site goes down, and writes `uptime.txt`.
 - **What broke?** `errors.txt` lists each error by time, file and line. Pages report theirs too. Only fixed fields are kept, so it can't hold an address, a project or anything typed. It stays under 200 KB.
 - **Start again after a crash:** the program stops on a serious error. Use Docker's `--restart unless-stopped`, a Windows scheduled task or your host's own restart setting.
