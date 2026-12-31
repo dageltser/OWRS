@@ -1,0 +1,7 @@
+node_modules
+cache
+.env
+live-results.csv
+errors.txt
+uptime.txt
+address-check.txt

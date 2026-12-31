@@ -1,0 +1,5 @@
+// Loads the calculation files in order, for tests
+const d = process.env.SIM || (require('fs').existsSync(__dirname + '/../../site/engine.js') ? __dirname + '/../../site' : __dirname + '/../../../sim'); for (const f of ['rules', 'prices', 'defaults', 'catalog', 'building', 'parts', 'engine', 'optimize', 'files']) require(d + '/' + f + '.js');
+global.W = WRData; global.BL = WRBld; global.P = WRParts; global.E = WREngine; global.O = WROpt; global.F = WRFiles;
+global.mk = (o, rw = 4, rs = 4.5, re = .2) => { const loc = W.oldLoc(o.city, 4); loc.v = { rateW: { v: rw, s: 'x', st: 'src' }, rateS: { v: rs, s: 'x', st: 'src' }, rateE: { v: re, s: 'x', st: 'src' } }; delete loc.keep; const i = { occ: 100, roof: 465, garden: 0, kitchen: 'black', src: {}, use: {}, ts: 'day', type: 'office', bd: BL.fresh(), rz: { on: true, f: { eq: true } }, ...o, loc }; delete i.city; return i; };
+global.go = (i, k = 'separate', ov = {}, mod) => { const D = E.defaults(ov, i), z = E.ready(k, i, D), g = z.g; if (mod) mod(g, D); const pre = E.precheck(i, D, g); if (pre.length) return { pre, g, D }; return { R: E.run(i, D, g), g, D, pre, why: z.why }; };

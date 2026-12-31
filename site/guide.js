@@ -1,0 +1,103 @@
+/* GUIDANCE. Points to the next step and marks inputs that still need a value. It only adds marks: it never changes a design or a result. */
+(function (root) {
+root.WRGuide = function (A) { // A: what the main screen lends this file
+  const { $, S, D } = A, $$ = (s, r = document) => [...r.querySelectorAll(s)], put = (e, k, v) => { if (e && e[k] !== v) e[k] = v; }, attr = (e, k, v) => { if (!e) return; if (v == null) { if (e.hasAttribute(k)) e.removeAttribute(k); } else if (e.getAttribute(k) !== v) e.setAttribute(k, v); };
+  const W = root.WRData, pos = v => typeof v === 'number' && v > 0, bad = new Set(); let tid = 0;
+
+  // ---- what is still needed. how: 'res' for results, 'sav' only for savings and payback ----
+  function needs() {
+    const i = S().inp, l = i.loc || {}, o = [], add = (sec, id, name, how = 'res') => o.push({ sec, id, name, how });
+    if (!i.loc && !i.city) add('fmain', 'i-addr', 'the address'); if (!pos(i.occ)) add('fmain', 'i-occ', i.type === 'hotel' ? 'the number of guests' : 'the number of people');
+    const U = W.usesOf(i); if (W.isG(i.type)) U.forEach((u, n) => { const w = U.length > 1 ? ' for ' + W.uName(u) : '', q = 'q' + n; if (n && !pos(u.occ)) add('fmain', 'm' + n + '-occ', 'the number of people' + w); if (n && !pos(u.fl)) add('fmain', 'm' + n + '-fl', 'the floors used' + w); const M = W.gpMiss(u.gp), on = (k, id, name, msg) => { if (M.includes(k)) { add('fmain', id, name + w); o[o.length - 1].w = msg + w; } }; on('t', u.gp.a == null ? q + '-a' : q + '-b', u.gp.a == null ? 'when people arrive' : 'when people leave', u.gp.a == null ? 'Choose when people arrive' : 'Choose when people leave'); on('dy', q + '-d0', 'the days people are there', 'Choose the days people are there'); on('z', q + '-y', 'whether people sleep there', 'Say whether people sleep there'); });
+    if (D()._need) { const N = { flush: 'toilet flushes per person', shower: 'showers per person', basin: 'sink water per person', wash: 'laundry loads per person', kitchen: 'kitchen water per person', days: 'the days open a week', open: 'the opening time', close: 'the closing time' }; for (const k of D()._need) add('fwat', 'd-' + k.replace('.', '_'), N[k.split('.')[1]]); if (i.bd && i.bd.on !== false) { if (!pos(i.bd.toilets)) add('fwat', 'b-toilets', 'the number of toilets'); if (i.use.laundry && i.bd.washers == null) add('fwat', 'b-washers', 'the number of washing machines'); } }
+    const E0 = s => (s.est || []), bd = i.bd && i.bd.on !== false; if (S().nr && bd) for (const [k, n] of [['fl', 'the number of floors'], ['L', 'the building length'], ['W', 'the building width']]) if (E0(S()).includes(k)) add('fbld', 'b-' + k, n);
+    if (i.src.rain && !pos(i.roof) && !(S().nr && (E0(S()).includes('L') || E0(S()).includes('W')))) add('fsrc', 'i-roof', 'the roof area'); if (i.use.irrigation && !pos(i.garden)) add('fuse', 'i-garden', 'the irrigated area');
+    if (!Object.values(i.src).some(Boolean)) add('fsrc', 'src-rain', 'a water source'); if (!Object.values(i.use).some(Boolean)) add('fuse', 'use-toilet', 'an end use');
+    // The address brings rain and climate, so these are only asked for when a place is set without them
+    if ((i.loc || i.city) && i.src.rain && !S().csv && !l.mm) add('csvs', 'csvf', 'a rainfall file'); if ((i.loc || i.city) && (i.use.irrigation || i.use.cooling) && !l.et) add('fmain', 'ad-man', 'plant water demand');
+    for (const k of ['rateW', 'rateS']) if (!A.rated() && !A.known(k)) add('frate', 'd-' + k, k === 'rateW' ? 'the water rate' : 'the sewer rate', 'sav');
+    return o;
+  }
+  const res = L => L.filter(x => x.how === 'res');
+
+  // Problems, in the order to fix them: inputs first, then the design. Each knows how to take the person there
+  const NM = { 'src-rain': 'Choose at least one water source', 'use-toilet': 'Choose at least one end use', csvf: 'Add a rainfall file', 'ad-man': 'Enter plant water demand' }, words = n => n.w || NM[n.id] || 'Enter ' + n.name;
+  function inputs(L) { const o = res(L).map(n => ({ id: n.id, msg: words(n), go: r => goTo(n, words(n), r) })); for (const id of bad) { const e = $(id), m = wrong(e, L); if (m && !o.some(x => x.id === id)) { const l = row(e), nm = l && l.querySelector('.n') ? l.querySelector('.n').firstChild.textContent.trim() : 'Value'; o.push({ id, msg: `${nm}: ${m.replace(/^./, c => c.toLowerCase())}`, go: r => goTo({ id }, m, r) }); } } return o; }
+  const design = () => A.pre().map(p => ({ id: 'd' + (p.node || '') + p.msg, node: p.node, msg: p.msg, go: () => A.goNode(p) }));
+  const untouched = () => { const s = S(), i = s.inp, a = $('i-addr'); return !!s.nr && !!s.fresh && !i.loc && !i.city && (D()._ask || []).length > 2 && !pos(i.occ) && !Object.values(i.src).some(Boolean) && !Object.values(i.use).some(Boolean) && ['fl', 'L', 'W'].every(k => (s.est || []).includes(k)) && !bad.size && !(a && a.value.trim()); };
+  // The state of each button that moves the project along
+  function states(L) {
+    const s = S(), a = A.ad(), z = untouched(), IP = inputs(L), DP = s.fresh && IP.length ? [] : design().filter(p => p.node || !IP.length), all = [...IP, ...DP], cur = A.cur(), v = A.verdict(), o = {}, RN = A.runName(), nm = n => ` ${n} to fix`, run = A.running(), rates = A.rated() ? '' : 'Savings hidden until rates are added.';
+    const st = (name, short, P, els, ok, all) => ({ name, P, els: els.filter(Boolean), ...(z ? { st: 'idle', label: name } : P.length ? { st: 'bad', label: short + ':' + nm(P.length) } : ok), all: [name, short + ': 99 to fix', ...(all || [])] });
+    const AP = a.need ? [{ id: 'i-addr', msg: a.typed ? 'Choose a match for the address from the list' : 'Enter the address', go: r => goTo({ id: 'i-addr' }, a.typed ? 'Choose a match from the list' : 'Enter the address', r) }] : [];
+    o.look = st('Look up local data', 'Look up', AP, [$('ad-go')], a.busy ? { st: 'busy', label: 'Looking up…' } : a.picked ? { st: 'ready', label: 'Look up local data' } : a.set ? { st: 'done', label: 'Look up local data' } : { st: 'idle', label: 'Look up local data' }, ['Looking up…']);
+    const miss = a.found ? [s.inp.src.rain && a.lost('rain') && 'Daily rainfall wasn\'t found', (s.inp.use.irrigation || s.inp.use.cooling) && a.lost('temp') && 'Plant water demand wasn\'t found'].filter(Boolean).map(msg => ({ msg })) : [];
+    o.review = { name: 'Review values', els: [$('lo-r'), $('ad-rev')].filter(Boolean), P: miss, st: miss.length ? 'draft' : 'ready', label: miss.length ? `Review: ${miss.length} missing` : 'Review values', all: ['Review values', 'Review: 9 missing'] };
+    o.design = st('Next: treatment train', 'Next', all, [$('bdes')], s.nr ? { st: 'ready', label: 'Next: treatment train' } : { st: 'done', label: 'Next: treatment train' });
+    o.run = { ...st(RN, 'Run', all, [$('run')], run ? { st: 'busy', label: 'Running…' } : cur ? { st: 'done', label: RN } : A.ran() ? { st: 'ready', label: 'Run again' } : { st: 'ready', label: RN }, ['Running…', 'Run again', 'Run the full year']), note: rates };
+    const rep = (name, draft, els, done) => { const d = cur && (v === 'fail' || v === 'unver'), w = cur && v === 'warn' ? A.warnings() : 0, wl = `${name}, ${w} warning${w === 1 ? '' : 's'}`; return { name, els, P: [], note: d ? (v === 'fail' ? 'The design fails its checks, so the report is marked as a draft.' : 'The design isn\'t verified, so the report is marked as a draft.') : w ? 'Read the warnings before you rely on this design.' : '', st: d ? 'draft' : done ? 'done' : 'ready', label: d ? draft : w ? wl : name, all: [name, draft, name + ', 99 warnings'] }; };
+    const RB = $$('.go[data-go=report]'); o.report = cur ? rep('Next: view report', 'Next: view draft report', RB, A.done()) : { ...st('Next: view report', 'Next', all, RB, { st: 'idle', label: 'Next: view report' }, ['Next: view draft report', 'Next: view report, 99 warnings']) }; if (!cur && !all.length && !z) o.report.P = [{ id: 'run', msg: run ? 'Wait for the run to finish' : 'Press ' + RN + ' first', go: () => { const b = $('run'); b.focus({ preventScroll: true }); glow(b, 'fb'); } }]; const D1 = $('exp') && $('exp').querySelector('[data-x=h]');
+    o.download = cur ? rep('Download report', 'Download draft report', D1 ? [D1] : [], A.saved()) : { name: 'Download report', els: D1 ? [D1] : [], st: 'bad', P: all.length ? all : [{ id: 'rr', msg: 'Run the simulation again. The design has changed', go: () => { const r = $('rr'); if (r) { r.scrollIntoView({ block: 'center' }); r.focus({ preventScroll: true }); } } }], label: 'Download: 1 to fix', all: ['Download report', 'Download draft report', 'Download report, 99 warnings'] }; if (!cur) o.download.label = 'Download:' + nm(o.download.P.length);
+    return o;
+  }
+  // ---- the next step: one button, or one box to fill in ----
+  const seen = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); if (r.width < 2) return false; const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!t && (t === e || e.contains(t)); };
+  function step(L, O) {
+    const s = S(), a = A.ad(), P = A.pre(), any = q => $$(q).find(seen) || $$(q).find(e => e.getClientRects().length); if ($('rev') && $('rev').open) return { modal: true };
+    if (A.home() || a.busy) return null; if (a.picked) return { key: 'look', b: $('ad-go'), t: 'Look up local data', f: () => { A.go('building'); $('ad-go').click(); } }; if (a.found) return { key: 'review', b: any('#lo-r') || $('ad-rev'), t: 'Review values', f: () => A.review() };
+    const n = inputs(L)[0]; if (n) return { key: 'run', step: 'fill', t: n.msg, red: true };
+    const cur = A.cur(); if (s.nr && s.view === 'building') return { key: 'design', b: $('bdes'), t: 'treatment train', f: () => $('bdes').click() };
+    if (P.length) return { key: 'run', step: 'fix', t: P[0].msg, red: true };
+    if (!cur) return { key: 'run', b: $('run'), t: O.run.label, f: () => $('run').click() }; if (!A.done()) return { key: 'report', b: any('.go[data-go=report]'), t: O.report.label, f: () => A.go('report') };
+    const d = O.download.els[0]; return s.view === 'report' && d && !A.saved() ? { key: 'download', b: d, t: O.download.label, f: () => { d.scrollIntoView({ block: 'center' }); d.focus({ preventScroll: true }); } } : null;
+  }
+  // Takes the person to a box, with a short message beside it
+  const asked = new Map(), glow = (e, c) => { if (!e) return; e.classList.remove('fb', 'fg'); void e.offsetWidth; e.classList.add(c); setTimeout(() => e.classList.remove(c), c === 'fb' ? 3100 : 1300); }, holder = id => /^q\d-(d0|y)$/.test(id) ? $(id) && $(id).closest('fieldset') : id === 'src-rain' ? $('fsrc') : id === 'use-toilet' ? $('fuse') : id === 'csvf' ? $('csvf').parentNode : $(id);
+  function goTo(n, msg, red) { if (red) asked.set(n.id, msg); show(n); if (red) glow(holder(n.id), 'fb'); soon(); }
+  function show(n) { A.go('building'); const e = $(n.id) || $('i-addr'); if (!e) return; A.reveal(e); const q = matchMedia('(prefers-reduced-motion: reduce)').matches; e.scrollIntoView({ block: 'center', behavior: q ? 'auto' : 'smooth' }); e.focus({ preventScroll: true }); }
+
+  // ---- marks on the boxes ----
+  const row = e => e && e.closest('label.l'), MSG = { 'i-roof': 'Enter an area above 0', 'i-garden': 'Enter an area above 0' }, zero = id => /^i-(occ|roof|garden)$|^b-(fl|fh|L|W)$/.test(id);
+  function wrong(e, L) { if (!e || e.type !== 'number') return ''; if (e.validity.badInput) return 'Enter a number'; if (e.value === '') return /^b-(fl|fh|L|W)$/.test(e.id) && !L.some(x => x.id === e.id) ? 'Enter a number above 0' : ''; const v = parseFloat(e.value); if (A.top && A.top(e.id) && v > A.top(e.id)) return `Enter ${A.top(e.id).toLocaleString('en-US')} or less`; const need = L.some(x => x.id === e.id); if (/^b-(drain|sewer|lo|hi)$/.test(e.id)) return ''; if (zero(e.id) ? v < 0 || (v === 0 && (need || e.id.startsWith('b-'))) : v < 0) return zero(e.id) ? MSG[e.id] || 'Enter a number above 0' : 'Enter 0 or more'; return ''; }
+  function est(id) { const s = S(), l = s.est || []; if (id === 'i-roof') return !!(s.inp.bd && !s.inp.bd.roofU) && (l.includes('L') || l.includes('W')); if (/^b-/.test(id)) return l.includes(id.slice(2)) && !(s.nr && id !== 'b-fh'); return false; }
+  function boxes(L) {
+    if (S().view !== 'building') return; const act = document.activeElement;
+    for (const e of $$('#bprop input,#bprop select')) { if (e.type === 'checkbox' || e.type === 'file' || e.type === 'radio' || !row(e) && e.id !== 'i-addr') continue; const n = L.find(x => x.id === e.id), r = row(e) || e.closest('.adr'), m = bad.has(e.id) && wrong(e, L) || (asked.has(e.id) && n ? asked.get(e.id) : '');
+      if (e.id === 'i-garden' || e.id === 'i-occ') { if (n && e !== act && e.value === '0' && !bad.has(e.id)) e.value = ''; else if (!n && e.id === 'i-garden' && e.value === '' && e !== act && S().inp.garden === 0) e.value = '0'; }
+      const lone = e === act && e.value !== '' && !m; r.classList.toggle('nd1', !!n && n.how === 'res' && !lone && !m); r.classList.toggle('nd2', !!n && n.how === 'sav' && !lone && !m); r.classList.toggle('bad1', !!m); attr(e, 'aria-invalid', m ? 'true' : null);
+      if (e.type === 'number' && (!e.id.startsWith('b-') || /^b-(fl|L|W)$/.test(e.id) || /^b-(toilets|washers)$/.test(e.id) && e.closest('#fwat'))) attr(e, 'placeholder', n ? n.how === 'sav' ? 'Needed for savings' : 'Needed' : null); attr(e, 'aria-required', n && n.how === 'res' ? 'true' : null);
+      if (e.id === 'i-addr') { let t = r.querySelector('.tg1'); if (!t) { t = document.createElement('span'); t.className = 'tg1'; r.querySelector('label').append(t); } const ak = asked.get('i-addr'); put(t, 'textContent', ak || (n ? 'Needed' : '')); t.classList.toggle('red', !!ak); continue; }
+      const nm = r.querySelector('.n'); if (!nm) continue; let x = nm.querySelector('.er1'); if (m) { if (!x) { x = document.createElement('span'); x.className = 'er1'; x.setAttribute('role', 'alert'); nm.append(x); } put(x, 'textContent', m); } else if (x) x.remove();
+      let g = nm.querySelector('.es1'); const on = !m && !n && (est(e.id) || (e.dataset.d && A.guess(e.dataset.d))); if (on && !g) { g = document.createElement('span'); g.className = 'es1'; g.textContent = 'Estimate'; g.title = 'A rough value. Replace it with your own when you can.'; nm.append(g); } else if (!on && g) g.remove(); }
+    for (const [g, id, w] of [['fsrc', 'src-rain', 'Choose at least one'], ['fuse', 'use-toilet', 'Choose at least one'], ...$$('#fgp fieldset').map(f => [f.id, f.id.replace('-days', '-d0').replace('-slp', '-y'), f.id.endsWith('-days') ? 'Choose at least one' : 'Choose one'])]) { const n = L.some(x => x.id === id), b = $(g); if (!b) continue; b.classList.toggle('nd1', n); attr(b, 'data-need', n ? w : null); b.classList.toggle('ask', n && asked.has(id)); }
+    const c = $('csvf').parentNode; c.classList.toggle('nd1', L.some(x => x.id === 'csvf')); if ($('ad-man')) $('ad-man').classList.toggle('nd3', L.some(x => x.id === 'ad-man'));
+  }
+  const SEC = [['fmain', 'fbld'], ['fwat'], ['fsrc'], ['fuse'], ['frate'], ['csvs']];
+  function sections(L) { for (const K of SEC) { const d = $(K[0]).closest('.sec'), sm = d.querySelector('summary,.sh'), M = L.filter(x => K.includes(x.sec)), sav = M.length && M.every(x => x.how === 'sav'), t = M.length ? sav ? `${M.length} for savings` : `${M.length} needed` : '✓'; const inv = $$('.bad1', d).length; let c = sm.querySelector('.cnt'); if (!c) { c = document.createElement('span'); sm.append(c); c.onclick = e => { e.preventDefault(); e.stopPropagation(); const n = c.need; if (n) show(n); else if (c.fix) { A.reveal(c.fix); c.fix.focus(); } }; }
+    const tx = inv && !M.length ? `${inv} to correct` : t; put(c, 'className', 'cnt' + (tx === '✓' ? ' okd' : sav ? ' sav' : '')); put(c, 'textContent', tx); d.classList.toggle('want', tx !== '✓'); c.need = M[0]; c.fix = inv ? d.querySelector('.bad1 input') : null;  } }
+  function tabs(L) {
+    const R = res(L), inv = $$('#bprop .bad1').length, s = S(), P = A.pre(), cur = A.cur(), names = R.map(x => x.name), list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1], begun = !s.nr || !(R.length > 4);
+    const T = { building: R.length ? [begun ? 'att' : 'non', 'Still needed: ' + list(names)] : inv ? ['att', `${inv} ${inv > 1 ? 'values' : 'value'} to correct`] : ['ok', 'Everything needed is filled in'], treatment: s.nr && R.length ? ['non', 'Not started. Fill in the building first'] : P.length ? ['att', `${P.length} ${P.length > 1 ? 'things' : 'thing'} to fix`] : !cur ? [A.ran() ? 'att' : 'non', A.ran() ? 'Results out of date. Run it again' : 'Ready to run'] : A.fails() ? ['att', 'The design fails a check'] : ['ok', 'Results are current'], report: !A.ran() ? ['non', 'Not started. Run the simulation first'] : !cur ? ['att', 'Results out of date. Run it again'] : ['ok', A.rated() ? 'Ready to view' : 'Ready. Add water and sewer rates to see savings'] };
+    for (const k in T) { const a = document.querySelector(`nav [data-go=${k}]`); let m = a.querySelector('.mk'); if (!m) { m = document.createElement('span'); m.className = 'mk'; m.setAttribute('aria-hidden', 'true'); a.append(m); const h = document.createElement('span'); h.className = 'vh'; a.append(h); } put(m, 'textContent', { ok: '✓', att: '▲', non: '○' }[T[k][0]]); put(m, 'className', 'mk ' + T[k][0]); attr(a, 'data-tip', T[k][1]); put(a.lastChild, 'textContent', '. ' + T[k][1]); }
+  }
+  let BT = null;
+  function update() {
+    tid = 0; if (!D() || !S().g) return; const L = needs(); boxes(L); for (const [id] of asked) if (!L.some(x => x.id === id) && !(bad.has(id) && wrong($(id), L)) && !(id === 'i-addr' && !A.ad().picked && !S().inp.loc && !S().inp.city)) { const e = holder(id); if (e !== document.activeElement || e.type === 'checkbox') { asked.delete(id); glow(e, 'fg'); } } sections(L); tabs(L);
+    const O = states(L), wk = A.walk ? A.walk.draw(inputs(L), O, { design }) : null, n = wk ? null : step(L, O), b = n && n.b, c = $('nxt'), chip = !!n && !n.modal && !seen(b); put(c, 'hidden', !chip);
+    if (chip) { const T = O[n.key], z = n.red && O.run.st === 'idle'; c.act = n.f; O.next = { name: n.red ? 'Next step' : T.name, key: 'run', P: n.red ? O.run.P : T.P, note: n.red ? '' : T.note, els: [c], st: n.red ? z ? 'idle' : 'bad' : T.st, label: (n.step === 'fix' ? 'Fix: ' : 'Next: ') + n.t.replace(/^Next: /, '').replace(/^[A-Z](?=[a-z])/, x => x.toLowerCase()).replace(/\.$/, '') + (n.red && O.run.P.length > 1 ? ` (${O.run.P.length} to fix)` : '') }; }
+    const rn = $('rnote'); if (rn) { put(rn, 'hidden', A.rated() || O.design.st === 'idle'); put(rn, 'textContent', 'Savings hidden until rates are added.'); }
+    if (O.run.st === 'bad' && $('stat')) put($('stat'), 'textContent', `Not ready: ${O.run.P.length} to fix`);
+    if (wk && !wk.none) O.walk = wk.st;
+    if (BT && wk) { const r = wk.real && O[wk.real] && O[wk.real].els.find(seen); BT.draw(O, wk.none || wk.real === 'wait' || $('rev') && $('rev').open ? null : { key: r ? wk.real : 'walk', step: 'walk' + wk.k + (wk.real || ''), el: r || $('wk-n') }); return; }
+    if (BT) BT.draw(O, n && !n.modal ? { key: chip ? 'next' : n.key, step: n.key + (n.step || ''), el: chip ? c : b } : null);
+  }
+  const soon = () => { if (!tid) tid = requestAnimationFrame(update); };
+  $('nxt').onclick = () => { const f = $('nxt').act; if (f) f(); };
+  // A box is only called wrong once the person has left it
+  const pr = $('bprop'); pr.addEventListener('focusout', e => { const t = e.target; if (t.type === 'number' && t.id) { const L = needs(); if (wrong(t, L)) bad.add(t.id); else bad.delete(t.id); if (/^i-(roof|garden)$/.test(t.id) && t.value === '' && !t.validity.badInput && !L.some(x => x.id === t.id)) A.zero(t.id.slice(2)); } soon(); });
+  pr.addEventListener('focusin', soon); pr.addEventListener('input', e => { if (bad.has(e.target.id) && !wrong(e.target, needs())) bad.delete(e.target.id); soon(); });
+  addEventListener('scroll', soon, { capture: true, passive: true }); addEventListener('resize', soon); new MutationObserver(M => { if (!A.dragging() && M.some(m => !(m.target.closest && m.target.closest('#sbar,#strip,#nxb,#pmb,.now,.cnt,.mk,[data-bk],#btip,.er1,.es1')))) soon(); }).observe(document.body, { childList: true, subtree: true });
+  BT = root.WRButtons({ $, $$, put, attr, flashOn: A.flashOn, picked: () => !!A.ad().picked, fresh: () => update() });
+  return { soon, needs, goTo: (id, m, r) => goTo({ id }, m, r), holder, glow, now: () => update(), stop: () => BT.stop(), clear: () => { bad.clear(); asked.clear(); BT.reset(); } };
+};
+})(typeof window === 'undefined' ? globalThis : window);

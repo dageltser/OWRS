@@ -1,0 +1,19 @@
+// Stands in for every outside service, with answers shaped like the real ones
+import fs from 'node:fs';
+import { PAGES } from './pages.js';
+const R = JSON.parse(fs.readFileSync(new URL('./recorded.json', import.meta.url)));
+const J_ = o => ({ status: 200, type: 'application/json', body: Buffer.from(JSON.stringify(o)) }), H_ = s => ({ status: 200, type: 'text/html', body: Buffer.from(s) });
+const day = d => new Date(Date.UTC(2010, 0, 1) + d * 864e5).toISOString().slice(0, 10), station = (id, name, x, y, types, cov, to) => ({ centroid: [x, y], location: { coordinates: [x, y], type: 'point' }, stations: [{ id, name, dataTypes: types.map(t => ({ id: t, coverage: cov, startDate: '1945-07-01T00:00:00', endDate: to || '2026-12-22T23:59:59' })) }] });
+export const down = new Set(); const robots = 'User-agent: *\nDisallow: /private/';
+export const asked = [];
+const page = p => `<html><head><title>${p.title}</title></head><body>${p.html}</body></html>`; export const water = PAGES.find(p => p.id === 'San Diego, CA (water)'), sewer = PAGES.find(p => p.id === 'San Diego, CA (sewer)');
+export async function fake(url) {
+  asked.push(url); const u = new URL(url), h = u.host, off = k => { if (down.has(k) || down.has('all')) throw new Error('ECONNREFUSED'); };
+  if (h.includes('geocoding')) { off('census'); return J_(/coordinates/.test(u.pathname) ? { result: { geographies: R.census.result.addressMatches[0].geographies } } : R.census); }
+  if (h.includes('ncei')) { off('noaa'); const ds = u.searchParams.get('dataset'); if (u.pathname.includes('search')) return J_({ results: ds === 'daily-summaries' ? [station('US1CASF0099', 'SF 0.1, CA US', -122.41, 37.77, ['PRCP'], 20), station('USW00023272', 'SAN FRANCISCO DOWNTOWN, CA US', -122.4269, 37.7706, ['PRCP', 'TMAX', 'TMIN'], 99.8), station('USW00023234', 'SAN FRANCISCO INTERNATIONAL AIRPORT, CA US', -122.36562, 37.61962, ['PRCP'], 99.9)] : ds.startsWith('normals') ? [station('USW00023272', 'SAN FRANCISCO DOWNTOWN, CA US', -122.4269, 37.7706, ['MLY-PRCP-NORMAL', 'MLY-PRCP-AVGNDS-GE001HI', 'MLY-TMIN-NORMAL', 'MLY-TMAX-NORMAL'], null)] : [station('USW00023234', 'SAN FRANCISCO INTERNATIONAL AIRPORT, CA US', -122.36562, 37.61962, ['HourlyPrecipitation'], null)] });
+    if (ds === 'daily-summaries') return J_(Array.from({ length: 6000 }, (_, d) => ({ DATE: day(d), STATION: 'USW00023272', ...(d % 200 === 7 ? {} : { PRCP: d % 9 ? '0.0' : '6.4' }) }))); if (ds.startsWith('normals')) return J_(R.normals); const y = u.searchParams.get('startDate').slice(0, 4); return J_(Array.from({ length: 40 }, (_, d) => [{ DATE: `${y}-02-${String(d % 28 + 1).padStart(2, '0')}T02:56:00`, HourlyPrecipitation: '5.8' }, { DATE: `${y}-02-${String(d % 28 + 1).padStart(2, '0')}T02:20:00`, HourlyPrecipitation: '1.2' }, { DATE: `${y}-02-${String(d % 28 + 1).padStart(2, '0')}T03:56:00`, HourlyPrecipitation: 'T' }]).flat()); }
+  if (h.includes('arcgis')) { off(/Sewershed/.test(url) ? 'epaS' : 'epaW'); return J_(/Sewershed/.test(url) ? R.sewer : { features: [{ attributes: { PWSID: 'CA3710020', PWS_Name: 'SAN DIEGO, CITY OF', Population_Served_Count: 1385379, Symbology_Field: 'System Sourced' } }] }); }
+  if (h.includes('eia.gov')) { off('eia'); return J_({ response: { data: [{ period: '2025', stateid: 'CA', price: '26.16' }] } }); }
+  if (h.includes('search.brave')) { off('search'); return J_({ web: { results: [{ url: 'https://www.sandiegonews.com/water-rates', title: 'Water rates up' }, { url: water.url, title: water.title }, { url: sewer.url, title: sewer.title }] } }); }
+  if (u.pathname === '/robots.txt') { off('sites'); return { status: 200, type: 'text/plain', body: Buffer.from(robots) }; } if (h === 'www.sandiego.gov') { off('sites'); const p = [water, sewer].find(p => p.url === url); return p ? H_(page(p)) : { status: 404, type: 'text/html', body: Buffer.from('') }; } return { status: 404, type: '', body: Buffer.from('') };
+}
