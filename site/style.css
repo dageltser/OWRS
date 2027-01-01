@@ -217,3 +217,7 @@ body.wk-on{padding-right:var(--wkw,330px)}body.wk-on #nxb{display:none!important
 /* An unfilled building: a pale outline until the sizes are typed */
 #house.blank text,#hplan.blank{display:none}#house.blank{opacity:.35}
 @media print{#svm,#rep button,#rep input:not([type=number]){display:none!important}}
+
+.npl{margin:8px 0}
+#ftow h4{margin:14px 0 6px}#ftow:empty,#fom:empty{display:none}#oldset:not([hidden]){display:grid;gap:6px}
+#vmsg{max-height:45vh;overflow:auto}#vmsg details{margin:4px 0}@media(max-width:700px){#vmsg,#pmsg{position:static}}

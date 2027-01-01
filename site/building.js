@@ -28,6 +28,8 @@ function est(inp) {
 }
 const runoff = (inp, D) => on(inp) && ROOF[inp.bd.roofm] && ROOF[inp.bd.roofm][1] != null ? ROOF[inp.bd.roofm][1] : D.runoff;
 const tankZ = (n, b) => { const k = n.p && n.p.tk; return k && k.type === 'fgu' ? { bot: -1 - k.h * FT, inlet: -1 } : { bot: b.zEq, inlet: b.zEq + (k ? k.h * FT : 2) }; };
+// Pressure zones: a fixture may get 80 psi at most (International Plumbing Code) and needs some at the top floor of its zone, so a zone can only be so many floors high. psi: pressure the pump itself makes
+function zones(inn, H, b, z0, D) { const psi = H / PSI; if (!inn) return { zones: 1, psi }; const low = (H - (b.zLow - z0)) / PSI, per = Math.max(1, Math.floor(Math.max(1, 80 - inn.psi) * PSI / b.fh + 1e-9) + 1), n = b.hi - b.lo + 1; return { zones: low > 80 ? Math.max(2, Math.ceil(n / per)) : 1, per, psi }; }
 function hydro(inp, D, g) {
   const b = est(inp), N = Object.fromEntries(g.nodes.map(n => [n.id, n])), out = { b, tt: {}, raw: {}, sewer: null }, valve = b.wc === 'valve', C = D['pipe.c'], fit = 1 + D['pipe.fit'], et = W.clim(inp).et[1];
   for (const n of g.nodes) if (n.t === 'tt') {
@@ -37,9 +39,9 @@ function hydro(inp, D, g) {
     const t = has('toilet'), l = has('laundry');
     if (t.length || l.length) { const off = W.usesOf(inp).every(u => W.kindOf(u) === 'office' || u.type === 'other'), w = (t.length ? b.toilets * (valve ? off ? 10 : 6 : off ? 5 : 2.2) : 0) * b.share + (l.length ? b.washers * b.share : 0); push(t.length && l.length ? 'Toilets and laundry' : t.length ? 'Toilets' : 'Laundry', [...t, ...l].map(e => e.id), gpm(w, valve && t.length) / GPM, b.zTop, t.length ? D[valve ? 'psi.valve' : 'psi.tank'] : D['psi.wash'], b.far, w); }
     has('irrigation').forEach(e => push('Irrigation', [e.id], D.kc * et / D.irreff / 1000 * inp.garden / Math.max(1, D['irr.h']), 0, D['psi.irr'], b.far / 2 + Math.sqrt(Math.max(0, inp.garden)), null));
-    has('cooling').forEach(e => push('Cooling tower', [e.id], Math.max(D.coolpk, D['cool.ev'] || 0) / 24 * 2, b.ct === 'roof' ? b.fl * b.fh : 0, D['psi.cool'], b.far, null));
+    has('cooling').forEach(e => push('Cooling tower', [e.id], (T => T.how === 'old' ? Math.max(D.coolpk, D['cool.ev'] || 0) / 24 * 2 : T.max != null ? T.max / 24 * 2 : T.hour)(root.WREngine.tower(inp, D)), b.ct === 'roof' ? b.fl * b.fh : 0, D['psi.cool'], b.far, null));
     const H = Math.max(0, ...G.map(x => x.head)), eff = Math.max(.05, D['pump.e']), irr = G.filter(x => x.name === 'Irrigation').reduce((a, x) => a + x.q, 0), rest = G.filter(x => x.name !== 'Irrigation').reduce((a, x) => a + x.q, 0), inn = G.find(x => x.wsfu != null);
-    out.tt[n.id] = { groups: G, head: H, q: Math.max(irr, rest), low: inn ? (H - (b.zLow - z0)) / PSI : 0, k: H * KW / eff, kOwn: Object.fromEntries(G.flatMap(x => x.ids.map(i => [i, x.head * KW / eff]))), vol: inn ? Math.PI / 4 * (inn.id * .0254) ** 2 * inn.len : 0, hard: G.find(x => x.head === H) };
+    out.tt[n.id] = { groups: G, head: H, q: Math.max(irr, rest), ...zones(inn, H, b, z0, D), low: inn ? (H - (b.zLow - z0)) / PSI : 0, k: H * KW / eff, kOwn: Object.fromEntries(G.flatMap(x => x.ids.map(i => [i, x.head * KW / eff]))), vol: inn ? Math.PI / 4 * (inn.id * .0254) ** 2 * inn.len : 0, hard: G.find(x => x.head === H) };
   }
   // Does collected water fall to the tank by itself, and does waste fall to the sewer?
   for (const n of g.nodes) if (n.t === 'raw') { const z = tankZ(n, b), feeds = g.edges.filter(e => e.b === n.id && e.p === 'main'), src = root.WREngine.routesTo(g, n.id), wet = src.some(s => s !== 'rain'), top = wet ? b.drain : b.fl * b.fh; out.raw[n.id] = { need: feeds.length > 0 && z.inlet > top - .1, head: Math.max(0, z.inlet - top) + 1.5 + 1.5, wet, inlet: z.inlet, from: top }; }
@@ -53,7 +55,7 @@ const changed = (inp, f) => { if (!f) return []; const o = []; KEYS.forEach(([k,
 // Published plumbing cost per floor area: [distribution only, distribution and separate drains]
 const STUDY = PR.src, SURL = PR.url, LF = PR.foot;
 // No plumbing study covers the type Other, so its pipes have no price until one is entered
-const rateFor = (type, fl) => { if (!PR[type]) return { d: 0, dd: 0, of: 'no published price for this building type', der: true, none: true }; const x = PR[type].find(r => fl <= r[0]); return { d: x[1], dd: x[2], of: x[3], der: !!x[4] }; };
+const rateFor = (type, fl) => { if (!PR[type]) return { d: 0, dd: 0, of: 'no published price for this building type', der: true, none: true }; const x = PR[type].find(r => fl <= r[0]) || PR[type][PR[type].length - 1]; return { d: x[1], dd: x[2], of: x[3], der: !!x[4] }; };
 // Pipe rates for each use, by its share of the floors. The other uses take the floors entered for them and the main use has the rest
 const near = (r, u) => u.g ? { ...r, of: `${r.of}, the closest match for a building where people ${u.type === 'office' ? 'don\'t ' : ''}sleep` } : r;
 const mixOf = inp => { const b = est(inp), m = (inp.more || []).map(u => ({ type: W.kindOf(u), g: W.isG(u.type), fl: Math.min(b.fl, Math.max(0, u.fl || 0)) })), rest = Math.max(0, b.fl - m.reduce((a, u) => a + u.fl, 0)); return [{ type: W.kindOf(inp), g: W.isG(inp.type), fl: rest }, ...m].filter(u => u.fl > 0).map(u => ({ ...u, share: u.fl / b.fl, r: near(rateFor(u.type, b.fl), u) })); };

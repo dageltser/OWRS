@@ -14,7 +14,7 @@ root.WRPrices = {
   unitSrc: PH,
   tank: [4000, 700, 300], // fixed price, price per m³, yearly upkeep
   // Pumps, valves, sensors and controls: [price each, yearly parts and service]
-  parts: { ptank: [1500, 50], dose: [4500, 400], blow: [6000, 300], eq: [4000, 100], sludge: [3500, 100], ff: [900, 100], lint: [1200, 300], grease: [3500, 600], air: [1200, 50], panel: [18000, 500], psup: [3000, 0], backup: [2500, 100], vdiv: [1500, 60], vshut: [150, 0], vchk: [200, 0], vsol: [350, 20], vprv: [1200, 50], vbyp: [300, 0], vbf: [900, 200], slev: [600, 30], sflow: [1200, 50], spres: [400, 20], sturb: [3000, 300], schl: [3000, 500], suv: [0, 0], suvt: [6000, 500], snh: [12000, 1500], sph: [900, 200], stemp: [250, 20], tap: [100, 0], lab: [150, 0], ctank: [0, 100] },
+  parts: { ptank: [1500, 50], dose: [4500, 400], blow: [6000, 300], aer: [299, 80], mixp: [1342, 80], eq: [4000, 100], sludge: [3500, 100], ff: [900, 100], lint: [1200, 300], grease: [3500, 600], air: [1200, 50], panel: [18000, 500], psup: [3000, 0], backup: [2500, 100], vdiv: [1500, 60], vshut: [150, 0], vchk: [200, 0], vsol: [350, 20], vprv: [1200, 50], vbyp: [300, 0], vbf: [900, 200], slev: [600, 30], sflow: [1200, 50], spres: [400, 20], sturb: [3000, 300], schl: [3000, 500], suv: [0, 0], suvt: [6000, 500], snh: [12000, 1500], sph: [900, 200], stemp: [250, 20], tap: [100, 0], lab: [150, 0], ctank: [0, 100] },
   pumps: { boost: [8965, 'Scaled from one published price: Grundfos 1 hp set, $8,964.70 (fergusonhome.com, December 2026)'], lift: [1342, 'Scaled from one published price: Liberty 1 hp sump set, $1,341.75 (walmart.com, December 2026)'], tpump: [1500, PH] },
   // Added to the cost of the system, as a share. [value, source, status]
   fees: {
@@ -24,7 +24,8 @@ root.WRPrices = {
   },
   // Yearly running costs that don't belong to one piece of equipment
   run: {
-    lab: [10000, 'Washington State Department of Health, Small Business Economic Impact Statement (2026): at least $10,000 a year for laboratory testing', 'src', 'https://doh.wa.gov/sites/default/files/2026-08/SBEIS-OnsiteNonpotableWaterSystems.pdf'],
+    lab: [10000, 'Washington State Department of Health, Small Business Economic Impact Statement (2026): at least $10,000 a year for laboratory testing. Used for greywater and blackwater', 'src', 'https://doh.wa.gov/sites/default/files/2026-08/SBEIS-OnsiteNonpotableWaterSystems.pdf'],
+    labr: [3480, 'Derived for rainwater: 24 heterotrophic plate counts a year, monthly at two places (Washington WAC 246-275-500), at $25 each (San Francisco PUC lab fees, 2026-27), plus 12 sampling visits of 2 hours at $120 an hour (Guadalupe-Blanco River Authority lab fees). Ask a local lab', 'der', 'https://www.sfpuc.gov/sites/default/files/documents/WQD-LaboratoryFeeSchedule_FY26-27.pdf'],
     permit: [2000, 'Placeholder: yearly permit and reporting fees. Ask the local authority', 'ph'], chlorine: [6, 'Placeholder: price per kg of chlorine delivered as liquid bleach. Ask a chemical supplier', 'ph']
   },
   // Published projects to compare with. cap and om in dollars, gpd: capacity

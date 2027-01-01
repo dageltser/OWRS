@@ -6,10 +6,12 @@ const UNITS = Object.keys(W.U), isU = t => UNITS.includes(t);
 const NC = 9; // bod tss turb tn tds + share of rain, grey, black, + ammonia
 const zero = () => new Array(NC).fill(0);
 const mix = (a, va, b, vb) => { const v = va + vb, n = a.length; if (!(v > EPS)) return a.slice(); const o = new Array(n); for (let i = 0; i < n; i++) o[i] = (a[i] * va + b[i] * vb) / v; return o; };
-const RU = root.WRRules;
+const RU = root.WRRules, TMIN = (W.ROWS.find(r => r.k === 'cl.tmin') || {}).v;
+// Clear height for indoor tanks, in metres. A typed room height comes first, then the floor height. 0 means no limit, such as outdoors or on the roof
+const roomOf = (inp, D) => inp && inp.bd && inp.bd.on && inp.bd.loc === 'out' ? 0 : D && D['sp.room'] > 0 ? D['sp.room'] : inp && inp.bd && inp.bd.on && ['basement', 'ground'].includes(inp.bd.loc) && inp.bd.fh > 0 ? inp.bd.fh : 0;
 const defaults = (ov, inp) => {
   const D = {}; W.ROWS.forEach(r => D[r.k] = r.v); const l = W.local(inp), own = Object.keys(ov || {}).filter(k => k.startsWith('lrt.')); for (const k in l) D[k] = l[k].v; const law = own.map(k => [k, D[k]]); Object.assign(D, ov || {});
-  D._rule = RU.setOf(inp); D._own = own.filter((k, i) => D[k] !== law[i][1]); D._kg = !!inp && kitchenOf(inp) === 'grey' && W.usesOf(inp).some(u => D[u.type + '.kitchen'] > 0); D._on = features(inp);
+  D._rule = RU.setOf(inp); D._own = own.filter((k, i) => D[k] !== law[i][1]); D._kg = !!inp && kitchenOf(inp) === 'grey' && W.usesOf(inp).some(u => D[u.type + '.kitchen'] > 0); D._on = features(inp); D._room = roomOf(inp, D);
   D._g = {}; if (inp) for (const u of W.usesOf(inp)) if (W.isG(u.type)) { D._g[u.type] = u.gp || W.blankGp(); const m = W.gpMiss(u.gp); if (m.length) (D._ask = D._ask || []).push(...m.map(k => u.type + '.' + k)); }
   if (inp && W.usesOf(inp).some(u => u.type === 'other')) D._need = W.OTHER.map(k => 'other.' + k).filter(k => !(k in (ov || {}))); return D;
 };
@@ -50,7 +52,19 @@ function uvCredit(p, flow, uvt, min) {
   if (uvt < min) return Z4; const dose = p.set * Math.min(1, (flow > 0 ? p.cap / flow : 1) * absorb(min) / absorb(uvt)); if (dose >= p.set - 1e-9) return p.lr;
   return atSet(W.PRESET.uv, dose).map((v, i) => Math.min(v, p.lr[i]));
 }
-const waterTemp = (D, doy) => D._cold ? D['temp.cold'] : D['temp.cold'] + (D['temp.hot'] - D['temp.cold']) * (1 - Math.cos((doy - 14) / 365 * 2 * Math.PI)) / 2;
+// Greywater and blackwater leave the building warm. Rain comes in at about the temperature of the air. A mix is somewhere between, by its share of rain
+const waterTemp = (D, doy, rain = 0) => { const k = D._cold ? 0 : (1 - Math.cos((doy - 14) / 365 * 2 * Math.PI)) / 2, t = (a, b) => a + (b - a) * k; return rain > 0 ? t(D['temp.cold'], D['temp.hot']) * (1 - rain) + t(D['temp.rain'], Math.max(D['temp.rain'], D['temp.rainh'])) * rain : t(D['temp.cold'], D['temp.hot']); };
+// Cooling tower water in the hottest month, m³ a day, and where it comes from. Water evaporated × C ÷ (C − 1) also covers what is drained off to control salt
+function tower(inp, D) {
+  const F = D._on || {}, c = cycles(D, D['q.mains.tds']), k = c / (c - 1); if (D['cool.ev'] > 0) return { how: 'old', k, c, max: F.cool ? D['cool.ev'] * k : D.coolpk };
+  if (D.coolpk > 0) return { how: 'typed', k, c, max: D.coolpk }; const b = root.WRBld && root.WRBld.on(inp) ? root.WRBld.est(inp) : null, tons = D['cool.tons'] > 0 ? D['cool.tons'] : b ? b.gfa * 10.7639 / Math.max(1, D['cool.sf']) : 0, f = D['cool.hrs'] > 0 ? { h: Math.min(8760, D['cool.hrs']) } : W.flh(inp);
+  return { how: D['cool.tons'] > 0 ? 'tons' : 'est', k, c, tons, hrs: f.h, near: f.n, src: f.s, typedH: D['cool.hrs'] > 0, evap: tons * D['cool.evt'] * f.h / GAL, year: tons * D['cool.evt'] * f.h / GAL * k, hour: tons * D['cool.evt'] / GAL * k };
+}
+// The same by day. The year's total is shared between days by how dry and hot the weather is
+function towerDays(inp, D, w) {
+  const T = tower(inp, D), n = w.et.length, s = w.et.reduce((a, b) => a + b, 0); if (T.max != null) return s > 0 ? w.et.map(x => T.max * x / w.etmax) : w.et.map(() => T.how === 'typed' ? T.max : 0);
+  const day = T.year / 365, top = T.hour * 24; let o = s > 0 ? w.et.map(x => day * x / (s / n)) : w.et.map(() => day); for (let i = 0; i < 6 && o.some(x => x > top); i++) { const q = o.map(x => Math.min(x, top)), miss = day * n - q.reduce((a, b) => a + b, 0), room = q.reduce((a, x) => a + (top - x), 0); o = q.map(x => room > 0 ? x + (top - x) * Math.min(1, miss / room) : x); } return o;
+}
 // Share of a contaminant that passes a biological unit at temperature T
 const coldPass = (share, theta, T) => share > 0 && share < 1 ? share ** (theta ** (T - 20)) : share;
 const cycles = (D, tds) => Math.max(1.2, Math.min(D['cool.max'], D['cool.lim'] / Math.max(1, tds)));
@@ -93,6 +107,7 @@ const tapOf = (D, t) => t === 'office' || D._g && D._g[t] && D._g[t].z === false
 // Litres of sink water per person: minutes times flow, or the volume itself for a building of type Other
 const sinkOf = (D, t) => t === 'other' ? D['other.basin'] : D[t + '.basin'] * D[tapOf(D, t)], cookOf = (D, t) => t === 'other' ? D['other.kitchen'] : D[t + '.kitchen'] * D['v.ktap'];
 // Share of people present. dow: 0 is Monday. A building of type Other is open the first so many days of the week
+const byMonth = (inp, m) => Array.isArray(inp.om) && inp.om.length === 12 ? Math.max(0, inp.om[m]) / 100 : 1;
 const here = (D, t, dow) => D._g && D._g[t] ? (D._g[t].dy[dow] ? dow > 4 ? D[t + '.wkend'] : D[t + '.wkday'] : 0) : t === 'other' ? Math.max(0, Math.min(1, D['other.days'] - dow)) : dow > 4 ? D[t + '.wkend'] : D[t + '.wkday'];
 // Litres a person uses on a day they are in the building
 const perPerson = (D, t) => { const toilet = D[t + '.flush'] * D['v.flush'], rest = D[t + '.shower'] * D['v.shower'] + sinkOf(D, t) + D[t + '.wash'] * D['v.wash'] + cookOf(D, t); return { toilet, all: toilet + rest }; };
@@ -100,16 +115,16 @@ const month = d => { let x = d % 365, m = 0; while (x >= ML[m]) x -= ML[m++]; re
 
 // Volumes generated and demanded, before any treatment
 function building(inp, D, csv) {
-  const RC = Math.min(1, (root.WRBld ? root.WRBld.runoff(inp, D) : D.runoff) * (D._rc ?? 1)), w = weather(inp, D, csv), n = w.rain.length, U = W.usesOf(inp), o = [];
+  const RC = Math.min(1, (root.WRBld ? root.WRBld.runoff(inp, D) : D.runoff) * (D._rc ?? 1)), w = weather(inp, D, csv), n = w.rain.length, U = W.usesOf(inp), o = [], TW = towerDays(inp, D, w);
   const F = D._on || {}, um = D._use ?? 1, vf = D._peak ? null : F.vary ? variation(n, D['vary.cv'], D['vary.peak']) : null; let credit = 0;
   for (let d = 0; d < n; d++) {
-    const dow = w.cal.dow[d], fac = D._peak ? D['vary.peak'] : vf ? vf[d] : 1; let toilet = 0, bath = 0, laundry = 0, kitchen = 0; const pt = U.length > 1 ? [] : null;
-    for (const u of U) { const t = u.type + '.', occ = u.occ * (D._full ? 1 : here(D, u.type, dow)) / 1000 * um * fac, a = occ * D[t + 'flush'] * D['v.flush'] * (D._fl ?? 1), b = (D._ot ?? 1) * occ * (D[t + 'shower'] * D['v.shower'] + sinkOf(D, u.type)), l = (D._ot ?? 1) * occ * D[t + 'wash'] * D['v.wash'], k = (D._ot ?? 1) * occ * cookOf(D, u.type); toilet += a; bath += b; laundry += l; kitchen += k; if (pt) pt.push([a, b, l, k]); }
+    const dow = w.cal.dow[d], mo = byMonth(inp, w.cal.m[d]), fac = D._peak ? D['vary.peak'] : vf ? vf[d] : 1; let toilet = 0, bath = 0, laundry = 0, kitchen = 0; const pt = U.length > 1 ? [] : null;
+    for (const u of U) { const t = u.type + '.', occ = u.occ * (D._full ? 1 : here(D, u.type, dow) * mo) / 1000 * um * fac, a = occ * D[t + 'flush'] * D['v.flush'] * (D._fl ?? 1), b = (D._ot ?? 1) * occ * (D[t + 'shower'] * D['v.shower'] + sinkOf(D, u.type)), l = (D._ot ?? 1) * occ * D[t + 'wash'] * D['v.wash'], k = (D._ot ?? 1) * occ * cookOf(D, u.type); toilet += a; bath += b; laundry += l; kitchen += k; if (pt) pt.push([a, b, l, k]); }
     const mm = w.rain[d], harvest = Math.max(0, mm * RC - D.firstflush) / 1000 * inp.roof;
     credit = Math.min(25, credit + mm * .8); const need = D.kc * w.et[d], off = Math.min(credit, need); credit -= off;
     const kg = kitchenOf(inp) === 'grey';
     o.push({ mm, rain: harvest, grey: bath + laundry + (kg ? kitchen : 0), black: toilet + (kg ? 0 : kitchen), bath, kitchen, kg, fac, pt,
-      dem: { toilet, laundry, irrigation: (need - off) / D.irreff / 1000 * inp.garden, cooling: F.cool ? D['cool.ev'] * w.et[d] / w.etmax * cycles(D, D['q.mains.tds']) / (cycles(D, D['q.mains.tds']) - 1) : D.coolpk * w.et[d] / w.etmax } });
+      dem: { toilet, laundry, irrigation: (need - off) / D.irreff / 1000 * inp.garden, cooling: TW[d] } });
   }
   return { days: o, synthetic: w.synthetic, cal: w.cal };
 }
@@ -141,6 +156,7 @@ function precheck(inp, D, g) {
   else if (D._need && (D['other.days'] > 7 || D['other.open'] > 23 || D['other.close'] > 24)) bad(null, 'Days open can\'t be more than 7, and opening hours must fall within one day.');
   if (D._need && inp.bd && inp.bd.on && !(inp.bd.toilets > 0)) bad(null, 'Enter the number of toilets.');
   if (D._need && inp.bd && inp.bd.on && inp.use.laundry && !(inp.bd.washers >= 0)) bad(null, 'Enter the number of washing machines.');
+  if (inp.use && inp.use.cooling && !(inp.bd && inp.bd.on) && tower(inp, D).how === 'est') bad(null, 'Enter the cooling tower\'s size in tons, or its water use, on the Building screen.');
   if (!g.nodes.some(n => n.t === 'src')) bad(null, 'Turn on at least one water source on the Building screen.');
   if (!g.nodes.some(n => n.t === 'end')) bad(null, 'Turn on at least one end use on the Building screen.');
   const order = topo(g); if (!order) bad(null, 'A pipe loops back to an earlier unit. Remove it.');
@@ -225,7 +241,7 @@ function run(inp, D, g, csv) {
   const room = n => HR && fed.has(n.id) ? Math.max(0, n.p.cap / runh * wh - usedh[n.id]) : Math.max(0, n.p.cap - used[n.id]);
   const hr = R.hr = HR ? { tank: {}, inflow: new Float32Array(nd * 24), reuse: new Float32Array(nd * 24), mains: new Float32Array(nd * 24), over: new Float32Array(nd * 24), real: HP.real } : null; R.ts = HR ? 'hour' : 'day'; if (HR) tanks.forEach(t => { hr.tank[t.id] = new Float32Array(nd * 24); });
   const F = D._on || {}, zq = { lr: Z4, cl: 0 }, PE = pumpKwh(D), units = g.nodes.filter(n => isU(n.t)), down = {}, chain = {}, tgt = {}; let coolTds = D['q.mains.tds'];
-  const Z = R.rz = { lost: 0, lostDays: 0, div: 0, divDays: 0, bod: 0, solids: 0, kgBod: 0, kgTss: 0, pumpKwh: 0, cyc: 0, cycN: 0, coolExtra: 0, downDays: {}, trainDown: {}, cl: {}, lowCl: {}, uvt: {}, clUse: {}, wash: 0, dump: 0, leak: 0, top: 0, topUsed: 0, tapLost: 0, short: {} };
+  const Z = R.rz = { lost: 0, lostDays: 0, div: 0, divDays: 0, bod: 0, solids: 0, kgBod: 0, kgTss: 0, pumpKwh: 0, cyc: 0, cycN: 0, coolExtra: 0, downDays: {}, trainDown: {}, cl: {}, lowCl: {}, uvt: {}, clUse: {}, wash: 0, dump: 0, leak: 0, leakTap: 0, top: 0, topUsed: 0, tapLost: 0, short: {} };
   const px = R.px = root.WRBld && root.WRBld.on(inp) ? root.WRParts.ctx(inp, D, g, nd) : null; if (px) Z.partDown = Object.fromEntries(Object.entries(px.down).map(([k, a]) => [k, a.reduce((x, y) => x + y, 0)])); const at = (o, i, d) => !!(px && o[i] && o[i][d]);
   const nth = {}; units.forEach(n => { nth[n.t] = (nth[n.t] || 0) + 1; down[n.id] = F.down ? (n.p.sb || n.p.uv && n.p.uv.sb ? new Uint8Array(nd) : stops(n.p.uv ? { ...D, [n.t + '.bf']: D[n.t + '.bf'] * uvCount(n, D) } : D, n.t, nth[n.t], nd)) : null; Z.downDays[n.id] = 0; }); R.down = down;
   const isDown = (id, d) => (down[id] && down[id][d]) || (D._out && D._out.id === id && d >= D._out.from && d < D._out.from + D._out.len);
@@ -233,18 +249,18 @@ function run(inp, D, g, csv) {
   g.nodes.filter(n => n.t === 'raw').forEach(n => { const s = new Set(), w = i => { const m = N[i]; if (!m || m.t === 'raw' || m.t === 'tt' || m.t === 'sewer' || m.t === 'storm') return; if (isU(m.t)) s.add(i); outs(g, i, 'main').forEach(e => w(e.b)); }; w(nxt[n.id]); chain[n.id] = [...s]; s.forEach(i => fed.add(i)); st[n.id].lr = Z4; Z.trainDown[n.id] = 0; });
   // Losses. Tap water in a tank carries no share of rain, greywater or blackwater, so its share can always be told apart
   const tapIn = c => { if (!F.early) return 0; const x = 1 - c[5] - c[6] - c[7]; return x < 1e-9 ? 0 : Math.min(1, x); }, LV = D['loss.early'], LK = F.leak ? D['loss.leak'] : 0, tapC = zero(); tapC[4] = D['q.mains.tds'];
-  const lose = (k, v, c, d) => { Z[k] += v; today[k] += v; const x = k === 'leak' ? 0 : v * tapIn(c); /* tap water leaking from a fixture would have leaked without the system too */ Z.tapLost += x; today.xtra += x; push(sewerId, v, c, d, false); };
+  const lose = (k, v, c, d) => { Z[k] += v; today[k] += v; const x = k === 'leak' ? 0 : v * tapIn(c); if (k === 'leak') Z.leakTap += v * tapIn(c); /* tap water leaking from a fixture would have leaked without the system too */ Z.tapLost += x; today.xtra += x; push(sewerId, v, c, d, false); };
   const wets = {}; tanks.forEach(t => { wets[t.id] = routesTo(g, t.id).some(s => s !== 'rain'); }); const backed = new Set(ends.filter(e => e.p.mains).flatMap(e => feeders[e.id])), every = k => Math.max(1, Math.round(D[k]));
   const cleans = {}; g.nodes.filter(n => n.t === 'raw').forEach(n => { cleans[n.id] = chain[n.id].some(i => !['uv', 'cl', 'oz', 'vortex'].includes(N[i].t)); });
   if (F.disinf) { compliance(D, g).forEach(p => { tgt[p.tt] = tgt[p.tt] ? tgt[p.tt].map((x, i) => Math.max(x, p.tgt[i])) : p.tgt; if (p.ids.some(i => N[i].t === 'cl')) Z.cl[p.tt] = []; }); g.nodes.filter(n => n.t === 'tt').forEach(n => { st[n.id].cl = 0; }); }
 
-  const rate = (n, d) => rates[n.id] || (rates[n.id] = rate1(n, d)), rate1 = (n, d) => { const mo = D._worn ? n.p.mnt : (d % Math.max(1, Math.round(n.p.mnt * 30))) / 30, bio = F.temp && BIO.includes(n.t) ? waterTemp(D, B.cal.doy[d]) : null; return n.p.rem.map((r, i) => Math.max(0, 1 - Math.min(1, (bio != null && (i === 0 || i === 3) ? coldPass(1 - r, D.theta, bio) : 1 - r) * (1 + n.p.loss / 100 * mo) * (D._pass ?? 1)))); };
-  const seen = {}, eqRate = (n, d, f) => {
+  const rate = (n, d, c) => rates[n.id] || (rates[n.id] = rate1(n, d, c)), rate1 = (n, d, c) => { const mo = D._worn ? n.p.mnt : (d % Math.max(1, Math.round(n.p.mnt * 30))) / 30, bio = F.temp && BIO.includes(n.t) ? waterTemp(D, B.cal.doy[d], c[5]) : null; return n.p.rem.map((r, i) => Math.max(0, 1 - Math.min(1, (bio != null && (i === 0 || i === 3) ? coldPass(1 - r, D.theta, bio) : 1 - r) * (1 + n.p.loss / 100 * mo) * (D._pass ?? 1)))); };
+  const seen = {}, eqRate = (n, d, f, c) => {
     const bio = TANKS.includes(n.t), k = n.id; if (seen[k] && seen[k][0] === d && (bio || seen[k][1] === f)) return seen[k][2];
     // Living systems respond to the day's flow, so yesterday's is used. Filters respond to the flow right now.
-    const y = bio ? d && R.unit[k].f[d - 1] > 0 ? R.unit[k].f[d - 1] : D['eq.ref'] * n.p.cap : hq(f), T = F.temp ? waterTemp(D, B.cal.doy[d]) : 20, mo = D._worn ? n.p.mnt : (d % Math.max(1, Math.round(n.p.mnt * 30))) / 30, w = (1 + n.p.loss / 100 * mo) * (D._pass ?? 1);
+    const y = bio ? d && R.unit[k].f[d - 1] > 0 ? R.unit[k].f[d - 1] : D['eq.ref'] * n.p.cap : hq(f), T = F.temp ? waterTemp(D, B.cal.doy[d], c[5]) : 20, mo = D._worn ? n.p.mnt : (d % Math.max(1, Math.round(n.p.mnt * 30))) / 30, w = (1 + n.p.loss / 100 * mo) * (D._pass ?? 1);
     const o = passEq(n, D, y / n.p.cap, T).map((p, i) => Math.max(0, 1 - Math.min(1, i === 5 && p >= 1 ? 1 : p * w))); seen[k] = [d, f, o]; return o; };
-  const earned = (n, f, c, d) => { if (!F.disinf) return n.p.lr; if (n.t === 'uv') { const u = Math.max(0, D['uvt.clean'] - D['uvt.ntu'] * c[2]); Z.uvt[n.id] = Math.min(Z.uvt[n.id] ?? 100, u); return uvCredit(n.p, f, u, D['uvt.min']); } if (n.t === 'cl') { const T = F.temp ? waterTemp(D, B.cal.doy[d]) : 20; return T < Math.max(RU.STD.limits.clT[n.p.set] ?? 10, D['cl.tmin']) ? Z4 : behind(g, n.id) ? n.p.lr : [...n.p.lr.slice(0, 3), 0]; } return n.p.lr; };
+  const earned = (n, f, c, d) => { if (!F.disinf) return n.p.lr; if (n.t === 'uv') { const u = Math.max(0, D['uvt.clean'] - D['uvt.ntu'] * c[2]); Z.uvt[n.id] = Math.min(Z.uvt[n.id] ?? 100, u); return uvCredit(n.p, f, u, D['uvt.min']); } if (n.t === 'cl') { const T = F.temp ? waterTemp(D, B.cal.doy[d], c[5]) : 20, own = D['cl.tmin'] !== TMIN ? D['cl.tmin'] : 0; /* each CT has its own coldest temperature. A typed limit can only make it stricter */ return T < Math.max(RU.STD.limits.clT[n.p.set] ?? 10, own) ? Z4 : behind(g, n.id) ? n.p.lr : [...n.p.lr.slice(0, 3), 0]; } return n.p.lr; };
   // How much a block can accept today, and which unit limits it
   const accept = id => {
     const n = N[id];
@@ -265,11 +281,13 @@ function run(inp, D, g, csv) {
     let f = v; const left = room(n);
     if (f > left + EPS) { const ex = f - left; f = left; const o = R.over[id]; if (o.last !== d) { o.days++; o.last = d; } R.ev[d][id] = 'cap'; o.need = Math.max(o.need, HR && fed.has(id) ? hq(usedh[id] + v) : used[id] + v); push(wst[id] || sewerId, ex, c, d, pre); }
     used[id] += f; if (HR) usedh[id] += f; R.unit[id].f[d] += f; if (!n.p.uv) { R.unit[id].kwh += f * n.p.kwh; R.kwh += f * n.p.kwh; } if (pre) today.pre.add(id);
-    const k = F.eq ? eqRate(n, d, f) : rate(n, d), fl = floors[id], c2 = c.slice(), good = f * n.p.rec; for (let i = 0; i < 5; i++) { const x = c[i]; c2[i] = i < 4 && fl[i] ? Math.max(x * (1 - k[i]), Math.min(x, fl[i])) : x * (1 - k[i]); }
+    const k = F.eq ? eqRate(n, d, f, c) : rate(n, d, c), fl = floors[id], c2 = c.slice(), good = f * n.p.rec; for (let i = 0; i < 5; i++) { const x = c[i]; c2[i] = i < 4 && fl[i] ? Math.max(x * (1 - k[i]), Math.min(x, fl[i])) : x * (1 - k[i]); }
+    // A membrane lets through the same small amount whatever arrives, as long as the water isn't too cloudy for it
+    if ((n.t === 'mem' || n.t === 'uf') && c[2] <= D[n.t + '.in'] + 1e-9) c2[2] = Math.min(c[2], D[n.t + '.out'] * (D._pass ?? 1));
     // a certified packaged system is credited with the NSF/ANSI 350 average limits, no better
     if (n.p.pk && n.p.pk.n350) ['bod', 'tss', 'turb'].forEach((q, i) => { c2[i] = Math.min(c[i], D['lim.' + q + '.avg']); });
     if (!F.eq) c2[8] = Math.min(c[8] * (n.t === 'ro' ? 1 - k[3] : TANKS.includes(n.t) ? 1 - (D[n.t + '.nh'] || 0) : 1), c2[3]);
-    watch(n, c, c2, d);
+    watch(n, c, c2, d); if (BIO.includes(n.t)) { const b = R.unit[id].bod = R.unit[id].bod || [0, 0]; b[0] += f * c[0]; b[1] += f * c2[0]; }
     if (F.sludge) { if (BIO.includes(n.t) || n.t === 'pack') Z.kgBod += f * (c[0] - c2[0]) / 1000; Z.kgTss += f * (c[1] - c2[1]) / 1000; }
     let clOk = true; if (F.eq) {
       c2[8] = Math.min(c[8] * (1 - k[5]), c2[3]);
@@ -284,11 +302,11 @@ function run(inp, D, g, csv) {
   };
   // What the rules limit while treatment runs, noted for each unit on each day
   const CQ = R.cond = {}, LM = RU.STD.limits, watch = (n, c, c2, d) => {
-    const mem = n.t === 'mbr' || n.t === 'mem' || n.t === 'uf', q = mem || n.t === 'uv' || n.t === 'cl' ? CQ[n.id] = CQ[n.id] || { day: -1, n: 0, sum: 0, turb: 0, turbDays: 0, uvt: 100, uvtDays: 0, ct: 0, ctDays: 0, nh: 0, nhDays: 0, T: 99, TDays: 0, days: 0 } : null; if (!q) return;
+    const mem = n.t === 'mbr' || n.t === 'mem' || n.t === 'uf' || n.t === 'ro', q = mem || n.t === 'uv' || n.t === 'cl' ? CQ[n.id] = CQ[n.id] || { day: -1, n: 0, sum: 0, turb: 0, turbDays: 0, uvt: 100, uvtDays: 0, in: 0, inDays: 0, ct: 0, ctDays: 0, nh: 0, nhDays: 0, T: 99, TDays: 0, days: 0 } : null; if (!q) return;
     if (q.day !== d) { shut(q); q.day = d; q.n = q.sum = 0; q.f = {}; q.days++; } const hit = k => { if (!q.f[k]) { q.f[k] = 1; q[k + 'Days']++; } };
-    if (mem) { q.sum += c2[2]; q.n++; }
+    if (mem) { q.sum += c2[2]; q.n++; if (n.t !== 'mbr') { q.in = Math.max(q.in, c[2]); if (c[2] > D[n.t + '.in'] + 1e-6) hit('in'); } }
     if (n.t === 'uv') { const u = Math.max(0, D['uvt.clean'] - D['uvt.ntu'] * c[2]); q.uvt = Math.min(q.uvt, u); if (u < LM.uvt.min - 1e-6) hit('uvt'); }
-    if (n.t === 'cl') { const T = waterTemp(D, B.cal.doy[d]); q.ct = Math.max(q.ct, c[2]); if (c[2] > LM.clTurb.max + 1e-6) hit('ct'); q.nh = Math.max(q.nh, c[8]); if (c[8] > LM.nh3.max + 1e-6) hit('nh'); q.T = Math.min(q.T, T); if (T < (LM.clT[n.p.set] ?? 10) - 1e-6) hit('T'); }
+    if (n.t === 'cl') { const T = waterTemp(D, B.cal.doy[d], c[5]); q.ct = Math.max(q.ct, c[2]); if (c[2] > LM.clTurb.max + 1e-6) hit('ct'); q.nh = Math.max(q.nh, c[8]); if (c[8] > LM.nh3.max + 1e-6) hit('nh'); q.T = Math.min(q.T, T); if (T < (LM.clT[n.p.set] ?? 10) - 1e-6) hit('T'); }
   };
   const M = R.mass = { in: [0, 0, 0, 0, 0], reuse: [0, 0, 0, 0, 0], sewer: [0, 0, 0, 0, 0], storm: [0, 0, 0, 0, 0], broken: [0, 0, 0, 0, 0], held: [0, 0, 0, 0, 0], err: 0 }, kg = (k, v, c) => { const a = M[k]; for (let i = 0; i < 5; i++) a[i] += v * c[i] / 1000; };
   // Everything that came in must be reused, drained, broken down, held back or still in a tank. Turbidity is a measure of cloudiness, not a weight, so it isn't balanced.
@@ -396,6 +414,8 @@ function run(inp, D, g, csv) {
 // Days a year that stored water is likely to be warm enough for germs to grow well. A note, not a rule
 function tankDays(D, B, nd) { let n = 0; for (let d = 0; d < Math.min(365, nd); d++) if (waterTemp(D, B.cal.doy[d]) > D['hold.t']) n++; return n; }
 
+// True when the water has been through one of these units on every way in (all), or on any. stop: units that undo it. Tanks, mixers and splitters in between don't matter
+const after = (g, id, types, any, stop = []) => { const N = byId(g), seen = new Set(), w = i => { if (seen.has(i)) return !stop.length; seen.add(i); const E = ins(g, i).filter(e => N[e.a]); if (!E.length) return false; const t = e => { const n = N[e.a]; return stop.includes(n.t) ? false : types.includes(n.t) ? true : n.t === 'src' ? false : w(n.id); }; return stop.length ? E.some(t) : E.every(t); }; return w(id); };
 // True when a membrane or bioreactor comes before this unit. Chlorine earns a bacteria credit only then
 const behind = (g, id) => { const N = byId(g), seen = new Set(), w = i => ins(g, i).some(e => { const n = N[e.a]; if (!n || seen.has(n.id)) return false; seen.add(n.id); return ['mbr', 'mem', 'uf'].includes(n.t) || (isU(n.t) && w(n.id)); }); return w(id); };
 // Two UV or chlorine units in a row work as one bigger dose. The doses are added first, then credited once, so splitting a dose can't earn more
@@ -469,10 +489,12 @@ function parts(n, D) {
 }
 const snap = (x, extra) => { const o = {}; ['id', 'type', 'name', 'gal', 'd', 'l', 'w', 'h', 'price', 'gpm', 'dose', 'uvt', 'watts', 'ph', 'roof', 'water', 'min', 'max', 'scale', 'cert', 'n350', 'inc', 'kwhY', 'note', 'src', 'chk'].forEach(k => { if (x[k] != null) o[k] = x[k]; }); return Object.assign(o, extra); };
 // Smallest standard tank set that holds v m³ (or the largest that fits under it, with dir -1). Joins identical tanks when one isn't enough.
-function stdTank(type, v, dir = 1) {
-  const S = C.all('tank').filter(x => x.type === type).sort((a, b) => a.gal - b.gal), gal = v * GAL; let best = null; if (!S.length) return null;
+// room: clear height in metres, 0 for no limit. If nothing of this type is low enough, another type is used
+function stdTank(type, v, dir = 1, room = 0) {
+  const all = C.all('tank'), of = t => all.filter(x => x.type === t).sort((a, b) => a.gal - b.gal), low = L => room > 0 && !(C.TYPES[type] || {}).ug ? L.filter(x => x.h * FT <= room + 1e-6) : L, fits = low(of(type)), gal = v * GAL; let S = fits, best = null;
+  if (!S.length || (dir > 0 && type === 'plastic' && S !== of(type) && Math.ceil(gal / S[S.length - 1].gal) > 4 && low(of('steel')).length)) S = ['steel', 'plastic', 'concrete', 'fga'].map(t => low(of(t))).find(L => L.length) || S; if (!S.length) S = of(type); if (!S.length) return null;
   if (dir < 0) { const one = S.filter(x => x.gal <= gal + 1).pop(); return snap(one || S[0], { n: one ? Math.max(1, Math.floor((gal + 1) / one.gal)) : 1 }); }
-  for (let n = 1; n <= 60 && !best; n++) { const x = S.find(x => x.gal * n >= gal - 1); if (x) best = snap(x, { n }); } return best;
+  for (let n = 1; n <= 60 && !best; n++) { const x = S.find(x => x.gal * n >= gal - 1); if (x) best = snap(x, { n }); } return best || snap(S[S.length - 1], { n: Math.min(999, Math.ceil(gal / S[S.length - 1].gal)) }); // more than anyone would join, and the checks say so
 }
 const setTank = (n, k) => { n.p.tk = k; n.p.vol = k.gal * k.n / GAL; return n; };
 const autoType = v => v * GAL > 12000 ? 'steel' : 'plastic';
@@ -494,7 +516,7 @@ function running(inp, D, g, R, T) {
   add('Parts and service for treatment units and tanks', g.nodes.reduce((a, n) => a + upkeepOf(n, D), 0), 'Unit settings', 'ph'); add('Parts and service for pumps, valves and sensors', T ? T.om : 0, 'prices.js', 'ph');
   if (D.oper > 0 || !U) { add('Operator, testing and permits', D.oper, 'One yearly total', 'user'); return o; }
   if (T) add('Operator and maintenance hours', root.WRParts.schedule(inp, D, g).reduce((a, x) => a + x.cost, 0), 'Maintenance schedule × hourly labor', 'ph');
-  add('Laboratory tests', D['up.lab'], 'up.lab', 'src'); add('Permit and reporting fees', D['up.permit'], 'up.permit', 'ph');
+  const lab = g.nodes.some(n => n.t === 'tt' && routesTo(g, n.id).some(s => s !== 'rain')) ? 'up.lab' : 'up.labr'; add('Laboratory tests', D[lab], lab, lab === 'up.lab' ? 'src' : 'der'); add('Permit and reporting fees', D['up.permit'], 'up.permit', 'ph');
   let kg = 0; for (const n of g.nodes) if (n.t === 'cl') { const f = R.unit[n.id].f.reduce((a, b) => a + b, 0), c = R.rz.clUse[n.id]; kg += c ? c.kg : f * (D['eq.cln'] * .1 + D['eq.clb'] * 2 + (W.RESID[n.p.set] || 1)) / 1000; } add('Chlorine', kg * k * D['up.cl'], 'up.cl', 'ph'); return o;
 }
 function economics(inp, D, g, R) {
@@ -504,8 +526,8 @@ function economics(inp, D, g, R) {
   const reused = (R.day.reduce((a, x) => a + x.reuse, 0) - R.rz.coolExtra) * k, reuse = reused - (R.rz.wash + R.rz.tapLost) * k, sludgeC = F.sludge ? R.rz.sludge * k * D['sl.c'] * (D._om ?? 1) : 0, energy = R.kwh * k, eCost = energy * D.rateE;
   const up0 = running(inp, D, g, R, T), upkeep = up0.reduce((a, x) => a + x.v, 0) * (D._om ?? 1);
   // sewer: without the system all wastewater goes to the sewer
-  const all = R.B.reduce((a, b) => a + b.grey + b.black, 0) * k, on = (R.srcTot.grey + R.srcTot.black) * k, sew1 = all - on + R.sink.sewer * k, avoided = all - sew1;
-  const saveW = reuse * D.rateW, saveS = avoided * D.rateS, op = eCost + upkeep + sludgeC, net = saveW + saveS - op, r = D.disc / 100, L = Math.max(1, Math.round(D.life));
+  const cool = (R.rz.coolExtra || 0) * k, /* salty reused water makes a cooling tower drain more */ all = R.B.reduce((a, b) => a + b.grey + b.black, 0) * k, on = (R.srcTot.grey + R.srcTot.black) * k, sew1 = all - on + (R.sink.sewer - R.rz.leakTap) * k + cool, avoided = all - sew1; // tap water that leaks would have leaked without the system too
+  const saveW = reuse * D.rateW, saveS = (inp.sewb === 'tap' ? reuse : avoided) * D.rateS, /* many utilities charge for sewer by the tap water meter, others by what really goes down the drain */ op = eCost + upkeep + sludgeC, net = saveW + saveS - op, r = D.disc / 100, L = Math.max(1, Math.round(D.life));
   let pv = 0, pvVol = 0, pvCost = capital, repl = 0, cum = 0, pb = null; const up = (k, y) => F.esc ? (1 + D['inc.' + k] / 100) ** y : 1, flows = [];
   for (let y = 1; y <= L; y++) { const f = (1 + r) ** -y; let rp = 0; g.nodes.forEach(n => { const c = capex(n, D); if (c && y < L && y % Math.max(1, Math.round(n.p.life)) === 0) rp += c * cx; }); if (T) T.items.forEach(x => { if (x.life && y < L && y % x.life === 0) rp += x.cost * cx; }); repl += rp; const opY = eCost * up('E', y) + (upkeep + sludgeC) * up('O', y), saveY = saveW * up('W', y) + saveS * up('S', y), nY = F.esc ? saveY - opY : net; if (pb == null && nY > 0 && cum + nY >= capital) pb = y - 1 + (capital - cum) / nY; cum += nY; flows.push({ y, save: saveY, op: opY, rp, f, net: nY }); pv += (nY - rp) * f; pvVol += reuse * f; pvCost += ((F.esc ? opY : op) + rp) * f; }
   if (F.esc && pb == null && flows[L - 1].net > 0) { let c = cum, y = L; while (y < 100) { y++; const n = saveW * up('W', y) + saveS * up('S', y) - eCost * up('E', y) - (upkeep + sludgeC) * up('O', y); if (n <= 0) break; if (c + n >= capital) { pb = y - 1 + (capital - c) / n; break; } c += n; } }
@@ -519,7 +541,9 @@ function conditions(inp, D, g, R) {
   const o = [], L = RU.STD.limits, f = (x, d) => x.toFixed(d), add = (n, k, item, limit, value, st, cite, days, fix) => o.push({ node: n.id, unit: label(n), k, item, limit, value, st, cite, days: days || 0, fix }), Q = R.cond, ct = root.WRParts && R.px ? root.WRParts.contact(inp, D, g) : {};
   for (const n of g.nodes) {
     const q = Q[n.id]; if (!q) continue; shut(q); const wet = routesTo(g, n.id).some(s => s !== 'rain');
-    if (n.t !== 'uv' && n.t !== 'cl') add(n, 'turb', 'Cloudiness after the membrane', `at most ${L.turb.max} NTU, as a daily average`, `${f(q.turb, 2)} NTU on the worst day`, q.turbDays ? 'no' : 'met', L.turb.cite, q.turbDays, 'Raise the membrane\'s cloudiness removal to what the manufacturer certifies, or choose a different membrane.');
+    if (['mem', 'uf', 'ro'].includes(n.t)) add(n, 'in', 'Cloudiness going into the membrane', `at most ${D[n.t + '.in']} NTU`, `${f(q.in, 2)} NTU on the worst day`, q.inDays ? 'no' : 'met', 'Hydranautics data sheets', q.inDays, n.t === 'ro' ? 'Put ultrafiltration, a membrane filter or a membrane bioreactor before it.' : 'Add biological treatment or a media filter before it.');
+    if (n.t === 'ro') { const ok = after(g, n.id, ['mem', 'uf', 'mbr'], 1), cl = after(g, n.id, ['cl'], 1, ['gac']); add(n, 'pre', 'Water going into reverse osmosis', 'filtered by a membrane first (silt density index of 5 or less)', ok ? 'Filtered by a membrane' : 'Not filtered by a membrane', ok ? 'met' : 'no', 'Hydranautics data sheets', ok ? 0 : R.nd, 'Put ultrafiltration, a membrane filter or a membrane bioreactor before it. Otherwise it clogs.'); if (cl) add(n, 'rocl', 'Chlorine going into reverse osmosis', 'below 0.1 mg/L', 'Chlorinated', 'no', 'Hydranautics data sheets', R.nd, 'Chlorine damages this membrane. Move chlorination after it, or put activated carbon between them.'); }
+    if (n.t !== 'uv' && n.t !== 'cl') add(n, 'turb', 'Cloudiness after the membrane', `at most ${L.turb.max} NTU, as a daily average`, `${f(q.turb, 2)} NTU on the worst day`, q.turbDays ? 'no' : 'met', L.turb.cite, q.turbDays, n.t === 'mbr' ? 'Raise the membrane\'s cloudiness removal to what the manufacturer certifies, or choose a different membrane.' : n.t === 'ro' ? 'Put a membrane filter before it.' : 'The water going in is too cloudy for it. Add biological treatment or a media filter before it.');
     if (n.t === 'uv') {
       add(n, 'uvt', 'UV clarity of the water', `at least ${L.uvt.min}%`, `${f(q.uvt, 0)}% at worst`, q.uvtDays ? 'no' : 'met', L.uvt.cite, q.uvtDays, 'Filter the water better before the UV unit.');
       const pk = R.peak[n.id].days || R.over[n.id].days; add(n, 'dose', 'UV dose at peak flow', `at least ${n.p.set} mJ/cm²`, pk ? 'Flow goes above the rating' : 'Flow stays within the rating', pk ? 'no' : 'met', 'NBRC guidebook', pk, 'Raise the peak flow rating.');
@@ -547,6 +571,7 @@ function byType(inp, D, g) {
   g.nodes.forEach(n => { if (!isU(n.t) || n.t === 'pack') return; const up = W.P.map((q, i) => [q, i]).filter(([, i]) => n.p.rem[i] > V(n.t + '.rem.' + i) + 1e-6); if (up.length) o.push(`${label(n)} removes ${up.map(([q, i]) => `${+(n.p.rem[i] * 100).toFixed(2)}% of ${/^[A-Z]{2}/.test(W.PL[q]) ? W.PL[q] : W.PL[q].toLowerCase()} instead of ${+(V(n.t + '.rem.' + i) * 100).toFixed(2)}%`).join(', ')}`); });
   for (const s of ['rain', 'grey', 'black']) if (has(s)) W.P.forEach(q => { const k = `q.${s}.${q}`, v = V(k); if (v > 0 && D[k] < v * .5) o.push(`${W.SN[s]} with ${W.PL[q].toLowerCase()} of ${D[k]} instead of ${v}`); });
   for (const q of ['bod', 'tss', 'turb']) for (const m of ['avg', 'max']) { const k = `lim.${q}.${m}`, v = V(k); if (v > 0 && D[k] > v + 1e-9) o.push(`limit for ${W.PL[q].toLowerCase()} raised to ${D[k]} from ${v}`); }
+  for (const t of ['mem', 'uf', 'ro']) if (g.nodes.some(n => n.t === t)) for (const [s, w, up] of [['in', 'cloudiness allowed going into', 1], ['out', 'cloudiness left after', 0]]) { const k = `${t}.${s}`, v = V(k); if (v > 0 && (up ? D[k] > v + 1e-9 : D[k] < v - 1e-9)) o.push(`${w} ${W.U[t].n.toLowerCase()} set to ${D[k]} NTU instead of ${v}`); }
   return o;
 }
 
@@ -571,6 +596,7 @@ function issues(inp, D, g, R) {
   // Stored greywater and blackwater needs some chlorine left in it. Carbon takes chlorine out again
   const bare = {}; R.path.forEach(p => { if (p.worst === 'rain' || bare[p.tt]) return; let cl = false, pk = false; p.ids.forEach(i => { const t = N[i].t; if (t === 'cl') cl = true; if (t === 'gac') cl = false; if (t === 'pack') pk = true; }); if (!cl && !pk) bare[p.tt] = 1; });
   for (const t in bare) add('warn', 'nocl', t, 0, `No chlorine is left in ${label(N[t]).toLowerCase()}, so germs can grow back in the tank and pipes. Stored water should keep at least ${D['cl.min']} mg/L (NSF/ANSI 350). Add chlorination as the last treatment step.`);
+  const dry = {}; R.path.forEach(p => { if (p.worst !== 'rain' || dry[p.tt] || p.ids.some(i => N[i].t === 'cl')) return; dry[p.tt] = 1; add('note', 'nocl', p.tt, 0, `${label(N[p.tt])} holds rainwater with no chlorine. That's allowed: ${p.ids.some(i => N[i].t === 'uv') ? 'UV meets the germ target as the water goes in, and ' : ''}the published chlorine target is for greywater and blackwater. UV leaves nothing behind in the water, though, so germs can slowly grow back in the tank and pipes. Clean the tank and flush the pipes regularly.`); });
   const typed = R.typed = byType(inp, D, g); if (typed.length) add('warn', 'typed', null, 0, `This result depends on treatment values that were typed in: ${typed.join('; ')}. Get test results or a manufacturer's guarantee for them.`);
   // Germs: a design with no removal at all fails, whatever targets were typed
   R.path.forEach(p => { const k = 'g' + p.tt + p.src; if (!seen[k] && (p.src !== 'rain' || W.USES[N[p.end].k].io === 'in') && !p.lr.some(x => x > 0)) { seen[k] = 1; add('fail', 'nogerm', p.tt, R.nd, `${W.SN[p.src]} reaches ${label(N[p.end]).toLowerCase()} with no germ removal credit at all. Add filtration and disinfection.`); } });
@@ -583,16 +609,21 @@ function issues(inp, D, g, R) {
   });
   for (const id in R.end) {
     const e = R.end[id]; if (!e.reuse) continue; const bad = [], days = {};
-    ['bod', 'tss', 'turb'].forEach((q, i) => { const avg = e.cv[i] / e.reuse, over = e.drawDays - e.okDays[q]; if (avg > D['lim.' + q + '.avg'] + 1e-9 || over) { bad.push(`${W.PL[q]} averages ${avg < 10 ? avg.toFixed(1) : Math.round(avg)} against ${D['lim.' + q + '.avg']}`); days[q] = over; } });
-    if (bad.length) add('fail', 'qual', id, Math.max(...Object.values(days)) || e.drawDays, `Water reaching ${label(N[id]).toLowerCase()} misses the quality guideline: ${bad.join('; ')}.`, { q: 1 });
+    ['bod', 'tss', 'turb'].forEach((q, i) => { const avg = e.cv[i] / e.reuse, over = e.drawDays - e.okDays[q]; if (avg > D['lim.' + q + '.avg'] + 1e-9 || over) { const A = D['lim.' + q + '.avg'], hi = avg > A + 1e-9; bad.push(hi ? `${W.PL[q]} averages ${avg < 10 || Math.round(avg) <= A ? avg.toFixed(Math.abs(avg - A) < .05 ? 2 : 1) : Math.round(avg)} against ${A}` : `${W.PL[q]} is above its limit for a single day, ${D['lim.' + q + '.max']}, on ${over} day${over === 1 ? '' : 's'}`); days[q] = over; } });
+    if (bad.length) add('fail', 'qual', id, Math.max(...Object.values(days)) || e.drawDays, `Water reaching ${label(N[id]).toLowerCase()} misses the quality guideline: ${bad.join('; ')}.${bad.some(b => b.startsWith(W.PL.bod)) ? biggerBio(D, g, R, id) : ''}`, { q: 1 });
   }
   R.path.forEach(p => { if (p.notgt && !seen['v' + p.end]) { seen['v' + p.end] = 1; add('warn', 'notgt', p.end, 0, 'No published germ target covers cooling towers, so this design uses the indoor target. Cooling towers also need their own plan to control Legionella.'); } });
   g.nodes.filter(n => n.t === 'raw').forEach(n => { const rt = routesTo(g, n.id), wt = rt.includes('grey') ? 'greywater' : 'blackwater'; if (rt.some(s => s !== 'rain')) { const F = D._on || {}, soft = F.vary || F.down, h = R.tank[n.id].hold.filter((x, d) => x > D['hold.raw'] + (wt === 'greywater' && !rt.includes('black') ? .001 : .25) && !(R.day[d].dn && soft)).length; if (h > (soft ? .05 * R.nd : 0)) add('warn', 'hold', n.id, h, `${label(n)} holds ${wt} for more than about ${D['hold.raw'] === 1 ? 'a day' : D['hold.raw'] + ' days'}, so it can turn septic and smell.`); } });
   R.path.forEach(p => { const u = p.ids.map(i => N[i]), a = u.findIndex(n => n.t === 'uv'); if (a >= 0 && !seen['uv' + u[a].id] && u.slice(a).some(n => ['media', 'mem', 'mbr', 'uf', 'mbbr', 'ffb', 'biof', 'wet', 'cart'].includes(n.t))) { seen['uv' + u[a].id] = 1; add('warn', 'uv', u[a].id, 0, 'UV comes before filtration. Cloudy water blocks the light, so move UV after the filter.'); } });
   g.nodes.filter(n => n.t === 'tt').forEach(n => { const T = R.tank[n.id], out = T.out.reduce((a, b) => a + b, 0) / R.nd, av = T.end.reduce((a, b) => a + b, 0) / R.nd, h = out > 1e-6 ? av / out : 0; if (h > D['hold.tt']) add('warn', 'stale', n.id, 0, `${label(n)} holds treated water for about ${Math.round(h)} days on average. Chlorine fades and germs can regrow, so aim for ${D['hold.tt']} days or less.`); });
+  // Months with few people: water sits in the tanks. Only looked at when occupancy by month was entered
+  if (Array.isArray(inp.om)) { const MN = 'January February March April May June July August September October November December'.split(' '); g.nodes.filter(n => n.t === 'tt' || n.t === 'raw' && routesTo(g, n.id).some(s => s !== 'rain')).forEach(n => { const T = R.tank[n.id], lim = n.t === 'tt' ? D['hold.tt'] : Math.max(1, D['hold.raw']) * 1.5, long = [...Array(12).keys()].filter(m => { let v = 0, o = 0, k = 0; for (let d = 0; d < R.nd; d++) if (R.cal.m[d] === m) { v += Math.max(0, T.end[d] - T.low); o += T.out[d]; k++; } return byMonth(inp, m) < 1 && k && v / k > .02 * n.p.vol && (o <= 1e-9 || v / o > lim); }); if (long.length) add('warn', 'closure', n.id, 0, `Few people are there in ${long.map(m => MN[m]).join(', ').replace(/, ([^,]*)$/, ' and $1')}, so water sits in ${label(n).toLowerCase()} for more than ${+lim.toFixed(1)} days. Plan to empty and flush the tank and pipes, or to switch the system off, before the building closes and again before it reopens.`); }); }
   g.nodes.filter(n => n.t === 'tt').forEach(n => { const d = R.tank[n.id].tds.filter((x, i) => x > D['lim.tds'] && R.tank[n.id].end[i] > .001).length; if (d) add('warn', 'tds', n.id, d, `Dissolved salts in ${label(n).toLowerCase()} rise above ${D['lim.tds']} mg/L.`); });
   R.path.forEach(p => { const u = p.ids.map(i => N[i]), a = u.findIndex(n => n.t === 'cl'), b = u.findIndex(n => n.t === 'gac'); if (a >= 0 && b > a && !seen['gac' + u[b].id]) { seen['gac' + u[b].id] = 1; add('warn', 'carbon', u[b].id, 0, 'Activated carbon comes after chlorination, so it takes the chlorine back out. Move it before.'); } });
-  g.nodes.forEach(n => { const p = n.p || {}; if (p.vx && p.vx.roof * p.vx.n * 1.001 < inp.roof * 10.7639) add('warn', 'roof', n.id, 0, `${label(n)} is rated for ${Math.round(p.vx.roof * p.vx.n).toLocaleString('en-US')} ft² of roof, but this roof is larger.`); if (p.tk && D['sp.room'] > 0 && !outdoors(n) && p.tk.h * FT > D['sp.room']) add('warn', 'tall', n.id, 0, `${label(n)} is ${p.tk.h.toFixed(1)} ft tall, more than the ${(D['sp.room'] / FT).toFixed(1)} ft room height.`); });
+  g.nodes.forEach(n => { const p = n.p || {}; if (p.vx && p.vx.roof * p.vx.n * 1.001 < inp.roof * 10.7639) add('warn', 'roof', n.id, 0, `${label(n)} is rated for ${Math.round(p.vx.roof * p.vx.n).toLocaleString('en-US')} ft² of roof, but this roof is larger.`); if (p.tk && D._room > 0 && !outdoors(n) && p.tk.h * FT > D._room + 1e-6) add('fail', 'tall', n.id, 0, `${label(n)} is ${p.tk.h.toFixed(1)} ft tall and won't fit under the ${(D._room / FT).toFixed(1)} ft ${D['sp.room'] > 0 ? 'room height' : 'floor height'}. Choose lower tanks, or put the equipment outside.`); if (p.tk && p.tk.n > 60) add('fail', 'many', n.id, 0, `${label(n)} would take ${p.tk.n} joined tanks, because nothing larger fits the room. Use a taller room, put the tanks outside, or store less water.`); if (!p.tk && D._room > 0 && (n.t === 'raw' || n.t === 'tt')) { if (p.ht > D._room + 1e-6) add('fail', 'tall', n.id, 0, `${label(n)} is ${(p.ht / FT).toFixed(1)} ft tall and won't fit under the ${(D._room / FT).toFixed(1)} ft ${D['sp.room'] > 0 ? 'room height' : 'floor height'}. Choose lower tanks, or put the equipment outside.`); else if (!(p.ht > 0)) add('note', 'noht', n.id, 0, `${label(n)} has no height, so nothing checks that it fits under the ${(D._room / FT).toFixed(1)} ft ${D['sp.room'] > 0 ? 'room height' : 'floor height'}. Enter its height, or pick a standard tank.`); } });
+  // Steps that only work on water that's already been cleaned
+  g.nodes.forEach(n => { const wet = isU(n.t) && routesTo(g, n.id).some(s => s !== 'rain'); if (!wet) return; const solid = ['media', 'mem', 'uf', 'mbr', 'biof', 'wet', 'pack']; if (['gac', 'cart', 'oz'].includes(n.t) && !after(g, n.id, [...solid, 'mbbr', 'ffb'])) add('warn', 'first', n.id, 0, `${label(n)} gets untreated greywater or blackwater, which would clog it or use it up quickly. Put a filter or biological treatment before it.`); if (['mbbr', 'ffb'].includes(n.t)) { const q = outs(g, n.id, 'main').map(e => N[e.b])[0]; let m = q, seen = new Set(), ok = false; while (m && isU(m.t) && !seen.has(m.id)) { seen.add(m.id); if (solid.includes(m.t)) ok = true; m = N[(outs(g, m.id, 'main')[0] || {}).b]; } if (!ok) add('warn', 'first', n.id, 0, `${label(n)} makes loose solids, and nothing after it filters them out. Add a filter or membrane.`); } });
+  if (R.px) for (const t in R.px.H.tt) { const h = R.px.H.tt[t]; if (h.zones > 1) add('note', 'zones', t, 0, `This building is tall enough to need ${h.zones} pressure zones for ${label(N[t]).toLowerCase()}, so that no fixture gets more than 80 psi. The cost allows for ${h.zones - 1} pressure-reducing valve station${h.zones > 2 ? 's' : ''} (rough allowance).`); const top = Math.max(h.psi, h.low || 0); if (top > D['pipe.psi'] + .5) add('fail', 'psi', t, 0, `${h.low > h.psi + 1 ? `The tank sits so high that the pipe to the lowest floor would hold about ${Math.round(top)} psi` : `The booster pump would push at about ${Math.round(top)} psi`}, above the ${Math.round(D['pipe.psi'])} psi rating of common supply pipe. ${h.low > h.psi + 1 ? 'Put a break tank part of the way down' : 'Put a second pump part of the way up'}, serve fewer floors, or use pipe with a higher rating and enter it under Values and sources.`); }
   if (R.px) root.WRParts.issues(inp, D, g, R, (sev, code, id, msg) => add(sev, code, id, 0, msg));
   const Z = R.rz, on = D._on || {};
   if (on.disinf) { for (const t in Z.lowCl) { const n = Z.lowCl[t].days; if (n > .01 * R.nd) add('warn', 'resid', t, n, `Chlorine in ${label(N[t]).toLowerCase()} fades below the ${D['cl.min']} mg/L that stored water should keep (NSF/ANSI 350).`); } if (Z.divDays && !R.path.some(p => !p.ok)) add('warn', 'divert', null, Z.divDays, 'Disinfection fell short of the pathogen target, so that water went to the sewer and mains was used.'); }
@@ -601,6 +632,12 @@ function issues(inp, D, g, R) {
   if (on.cool && Z.cycN && Z.cyc / Z.cycN < D['cool.warn']) add('warn', 'cycles', (g.nodes.find(n => n.t === 'end' && n.k === 'cooling') || {}).id, 0, `Salty reuse water limits the cooling tower to about ${(Z.cyc / Z.cycN).toFixed(1)} cycles, so it needs more makeup water.`);
   for (const id in R.unit) { const mx = Math.max(...R.unit[id].f); if (mx > 0 && N[id].t !== 'vortex' && N[id].p.cap > 3 * mx) add('warn', 'big', id, 0, `${label(N[id])} is more than three times larger than its busiest day needs.`); }
   return I;
+}
+// How much larger a bioreactor would have to be, from the same first-order equation the run uses
+function biggerBio(D, g, R, end) {
+  if (!(D._on && D._on.eq)) return ''; const N = byId(g), e = R.end[end], avg = e.cv[0] / e.reuse, lim = D['lim.bod.avg'], ids = [...new Set(R.path.filter(p => p.end === end).flatMap(p => p.ids))].filter(i => BIO.includes(N[i].t) && R.unit[i].bod && R.unit[i].bod[0] > 0); if (!ids.length || !(avg > lim)) return '';
+  const id = ids[ids.length - 1], n = N[id], T = Math.max(1, D[n.t + '.tis']), b = R.unit[id].bod, p = b[1] / b[0], q = p * lim / avg * .97, k = (q ** (-1 / T) - 1) / (p ** (-1 / T) - 1), f = R.unit[id].f, load = f.reduce((a, x) => a + x, 0) / f.filter(x => x > 0).length / n.p.cap, big = Math.ceil(k * Math.max(.3, load) / load * 10 - 1e-9) / 10; if (!(k > 1) || !isFinite(k)) return ''; if (R.over[id] && R.over[id].days > 0) return ` ${label(n)} is too small: it can't keep up with the flow, so the water it does treat isn't cleaned enough.`; // no size is quoted here, because the flow it misses isn't in the average
+  return load / big < .3 ? ` ${label(n)} is too small, but making it larger won't be enough by itself. Add another treatment step.` : ` ${label(n)} is too small for this water. It needs to be about ${big} times larger.`;
 }
 function routesTo(g, id) { const N = byId(g), s = new Set(), v = new Set(), w = i => { if (v.has(i)) return; v.add(i); if (N[i].t === 'src') s.add(N[i].k); ins(g, i).forEach(e => w(e.a)); }; w(id); return [...s]; }
 
@@ -617,7 +654,7 @@ function make(D, t, x, y, o) {
   Object.assign(n.p, (o || {}).p); if (o) { const { p, ...r } = o; Object.assign(n, r); }
   if (isU(t) && !(o && o.p && o.p.peak)) n.p.peak = round(n.p.cap / D.runh * 1.25);
   if (!root.WREngine.legacy && !(o && o.plain)) { // new blocks start from standard sizes; designs made before the catalog keep their own numbers
-    if (t === 'raw' || t === 'tt') { if (!(o && o.p && o.p.vol)) n.p.vol = 5000 / GAL; setTank(n, stdTank(autoType(n.p.vol), n.p.vol)); }
+    if (t === 'raw' || t === 'tt') { if (!(o && o.p && o.p.vol)) n.p.vol = 5000 / GAL; setTank(n, stdTank(autoType(n.p.vol), n.p.vol, 1, D._room)); }
     if (t === 'uv') { n.p.om = 400; setUV(n, D); }
   }
   delete n.plain;
@@ -658,8 +695,12 @@ function* suggestG(is, inp, D, g, csv, base) {
   if (is.code === 'storm') { const h = clone(g); let s = h.nodes.find(x => x.t === 'sewer'); if (!s) { s = { id: nid(h), t: 'sewer', x: n.x + 70, y: n.y + 168, p: {} }; h.nodes.push(s); } h.edges.find(e => e.a === n.id && e.p === 'waste').b = s.id; if ((yield, test(h))) return { kind: 'sewer', g: h }; }
   if (is.code === 'resid') { const h = clone(g); at(h).p.redose = true; if ((yield, test(h))) return { kind: 'redose', g: h }; }
   if (is.code === 'big') { const mx = Math.max(...base.unit[n.id].f); const h = clone(g), m = at(h); setCap(m, round(mx * 1.25), D); if ((yield, test(h))) return { kind: 'cap', val: m.p.cap, g: h }; }
-  if (is.code === 'hold') { let v = n.p.vol; for (let i = 0; i < 25; i++) { v *= .88; const h = clone(g), m = at(h); if (m.p.tk) setTank(m, stdTank(m.p.tk.type, v, -1)); else m.p.vol = round(v); if ((yield, test(h))) return { kind: 'vol', val: m.p.vol, g: h }; } }
+  if (is.code === 'hold') { let v = n.p.vol; for (let i = 0; i < 25; i++) { v *= .88; const h = clone(g), m = at(h); if (m.p.tk) setTank(m, stdTank(m.p.tk.type, v, -1, D._room)); else m.p.vol = round(v); if ((yield, test(h))) return { kind: 'vol', val: m.p.vol, g: h }; } }
   if (is.code === 'uv') { const h = clone(g), nx = outs(h, n.id, 'main')[0], N = byId(h); let last = nx.b; const m = at(h); const ein = ins(h, n.id)[0]; while (N[last] && isU(N[last].t) && N[last].t !== 'cl') { const o = outs(h, last, 'main')[0]; if (!isU(N[o.b].t) || N[o.b].t === 'cl') { ein.b = nx.b; nx.b = o.b; o.b = n.id; const z = N[last], x = z.x; z.x = m.x; m.x = x; if ((yield, test(h))) return { kind: 'uvmove', g: h }; break; } last = o.b; } }
+  if (is.code === 'tall') { const h = clone(g), m = at(h); if (!m) return null; setTank(m, stdTank(m.p.tk ? m.p.tk.type : autoType(m.p.vol), m.p.vol, 1, D._room)); if (m.p.tk.h * FT <= D._room + 1e-6 && (yield, test(h))) return { kind: 'tank', tk: m.p.tk, g: h }; }
+  if (is.code === 'cond' && is.ck === 'clT') for (const [v] of RU.STD.credits.cl) if (v > n.p.set) { const h = clone(g); Object.assign(at(h).p, preset('cl', v)); if ((yield, test(h))) return { kind: 'ct', val: v, g: h }; }
+  if (is.code === 'cond' && is.ck === 'pre') { const h = clone(g), m = at(h), e = ins(h, n.id)[0], N = byId(h), cap = m.p.cap, u = make(D, 'uf', Math.round((N[e.a].x + m.x) / 2), m.y, { p: { cap } }); u.id = nid(h); h.nodes.push(u); e.b = u.id; h.edges.push({ a: u.id, b: n.id, p: 'main' }); let s = h.nodes.find(x => x.t === 'sewer'); if (!s) { s = { id: nid(h), t: 'sewer', x: n.x + 70, y: n.y + 168, p: {} }; h.nodes.push(s); } h.edges.push({ a: u.id, b: s.id, p: 'waste' }); if (base.px && root.WRParts) root.WRParts.addAll(inp, D, h); if ((yield, test(h))) return { kind: 'uf', g: h }; }
+  if (is.code === 'qual') { const ids = [...new Set(base.path.filter(p => p.end === is.node).flatMap(p => p.ids))].filter(i => BIO.includes(byId(g)[i].t)); if (ids.length) for (const m of [1.1, 1.2, 1.3, 1.5, 1.75, 2, 2.5]) { const h = clone(g), N = byId(h); ids.forEach(i => setCap(N[i], round(N[i].p.cap * m), D)); if ((yield, run(inp, D, h, csv).verdict !== 'fail')) return { kind: 'bio', mult: m, val: N[ids[0]].p.cap, g: h }; } }
   if (['path', 'qual'].includes(is.code)) {
     const p = is.path || base.path.find(q => q.end === is.node && true); if (!p) return null;
     const N0 = byId(g), a = p.ids.map(i => N0[i]), ti = a.findIndex(x => x.t === 'tt'); let ri = ti - 1; while (ri >= 0 && isU(a[ri].t)) ri--; if (ri < 0 || a[ri].t !== 'raw') return null;
@@ -711,12 +752,13 @@ function ready(k, inp, D, csv) {
   const PT = root.WRParts, on = root.WRBld && root.WRBld.on(inp), eq = g => on && PT ? PT.equip(inp, D, g) : g; let g = eq(template(k, inp, D, csv)); if (k === 'blank' || precheck(inp, D, g).length) return { g, why: [] };
   const own = mmOf(csv), one = own && own.length > 800 ? { ...csv, mm: own.slice(0, 365), ...(csv.hr ? { hr: csv.hr.slice(0, 365) } : {}) } : csv; let best = null;
   const rank = R => R.issues.reduce((a, i) => a + (i.sev === 'fail' ? 1000 + i.days : ['hold', 'stale', 'big'].includes(i.code) ? 10 + i.days / 100 : 0), 0), chainOf = (h, id) => { const N = byId(h), o = []; let i = (outs(h, id, 'main')[0] || {}).b; while (N[i] && isU(N[i].t)) { o.push(N[i]); i = (outs(h, i, 'main')[0] || {}).b; } return [o, N[i]]; };
-  const fitTank = (n, v, dir) => { if (n.p.tk) setTank(n, stdTank(n.p.tk.type, v, dir)); else n.p.vol = round(v); };
+  const fitTank = (n, v, dir) => { if (n.p.tk) setTank(n, stdTank(n.p.tk.type, v, dir, D._room)); else n.p.vol = round(v); };
   for (let i = 0; i < 14; i++) {
     const R = run(inp, D, g, one), s = rank(R); if (!best || s < best.s) best = { s, g: clone(g), R }; if (!s) break; const h = clone(g), N = byId(h);
     for (const raw of h.nodes.filter(n => n.t === 'raw')) {
       const [U, tt] = chainOf(h, raw.id), bad = c => R.issues.find(x => x.code === c && (U.some(u => u.id === x.node) || x.node === raw.id || tt && x.node === tt.id)), cap = bad('cap') || bad('peak');
       if (cap && U.length) { const u = N[cap.node], need = Math.max(R.over[u.id] ? R.over[u.id].need * 1.03 : 0, u.p.cap * 1.12); U.forEach(x => { if (x.p.cap < need) setCap(x, round(need), D); }); }
+      if (R.checks.some(c => c.k === 'clT' && c.st === 'no' && U.some(u => u.id === c.node))) U.filter(u => u.t === 'cl').forEach(u => { const n = RU.STD.credits.cl.find(x => x[0] > u.p.set); if (n) Object.assign(u.p, preset('cl', n[0])); });
       if (bad('hold')) fitTank(raw, raw.p.vol * .8, -1); if (tt && bad('stale')) fitTank(tt, tt.p.vol * .75, -1);
       if (bad('big') && !cap) U.forEach(x => { const m = Math.max(...R.unit[x.id].f); if (m > 0 && x.p.cap > 2.5 * m) setCap(x, round(m * 1.4), D); });
     }
@@ -724,6 +766,8 @@ function ready(k, inp, D, csv) {
   }
   const F = best.R.issues.filter(i => i.sev === 'fail'); return { g: best.g, why: F.map(i => i.msg), R: best.R };
 }
+// Water sources a ready-made design would leave going straight to a drain
+const leaves = (k, inp, D, csv) => { const g = template(k, inp, D, csv), N = byId(g), used = new Set(routes(g).map(r => r.src)); return g.nodes.filter(n => n.t === 'src' && !used.has(n.k)).map(n => n.k); };
 // Keep sources and end uses on the canvas in step with the Building screen
 function sync(inp, D, g) {
   const keep = n => n.t === 'src' ? inp.src[n.k] : n.t === 'end' ? inp.use[n.k] : true;
@@ -741,5 +785,5 @@ function sync(inp, D, g) {
   return h;
 }
 const reaches = (g, a, b) => { const v = new Set(), w = i => i === b || (!v.has(i) && (v.add(i), outs(g, i).some(e => w(e.b)))); return w(a); };
-root.WREngine = { germ, here, sinkOf, cookOf, perPerson, useMonths, ready, regrade, stdSeq, conditions, byHand, kitchenOf, CREDIT, passEq, clNeed, patOf, hourly, hours, runoff: (i, D) => root.WRBld ? root.WRBld.runoff(i, D) : D.runoff, setCap, outdated, refresh, parts, uvPer, uvCount, stdTank, setTank, setUV, setPack, setVortex, packFits, autoType, areaOf, outdoors, upkeepOf, packEst, snap, GAL, features, rng, uvCredit, coldPass, waterTemp, cycles, pumpKwh, floorArea, variation, stops, economics, yearly, monthly, calendar, mmOf, quoted, sizeOf, suggestG, defaults, building, run, precheck, suggest, template, sync, make, preset, label, month, isU, capex, reaches, routesTo, clone, nid, round, ML };
+root.WREngine = { leaves, byMonth, tower, roomOf, after, germ, here, sinkOf, cookOf, perPerson, useMonths, ready, regrade, stdSeq, conditions, byHand, kitchenOf, CREDIT, passEq, clNeed, patOf, hourly, hours, runoff: (i, D) => root.WRBld ? root.WRBld.runoff(i, D) : D.runoff, setCap, outdated, refresh, parts, uvPer, uvCount, stdTank, setTank, setUV, setPack, setVortex, packFits, autoType, areaOf, outdoors, upkeepOf, packEst, snap, GAL, features, rng, uvCredit, coldPass, waterTemp, cycles, pumpKwh, floorArea, variation, stops, economics, yearly, monthly, calendar, mmOf, quoted, sizeOf, suggestG, defaults, building, run, precheck, suggest, template, sync, make, preset, label, month, isU, capex, reaches, routesTo, clone, nid, round, ML };
 })(typeof window === 'undefined' ? globalThis : window);

@@ -23,7 +23,7 @@ const TARGETS = {
   infect: { n: 'EPA risk framework, infection', src: 'EPA risk framework', tab: 'target tables', d: 'The strictest set. At most 1 infection for every 10,000 people a year, with EPA\'s own germ data.', black: { in: [11.5, 6.5, 7, 7.5], out: [10.5, 6, 7, 7.5] }, grey: { in: [9, 4, 4.5, 5.5], out: [8.5, 3.5, 4.5, 5.5] }, rain: { in: [0, 2, 0, 5], out: [0, 1.5, 0, 5] } }
 };
 const STD = {
-  id: 'GEN', name: 'General reuse criteria', at: '2026-12-29', rev: 'general-2026-12-29', def: 'nbrc', targets: TARGETS, sources: SRCS,
+  id: 'GEN', name: 'General reuse criteria', at: '2026-12-29', rev: 'general-2026-12-31', def: 'nbrc', targets: TARGETS, sources: SRCS,
   // Germ removal each process earns: [virus, Giardia, Cryptosporidium, bacteria]. UV: validated dose in mJ/cm². Chlorine: CT in mg·min/L at 10°C or warmer
   credits: {
     mbr: [1.5, 2, 2, 4], mem: [0, 4, 4, 0], uf: [0, 4, 4, 0],

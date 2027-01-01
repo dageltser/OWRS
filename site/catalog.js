@@ -20,7 +20,8 @@ add({ id: 'pl5000l', kind: 'tank', type: 'plastic', name: '5,000 gal, low', gal:
 
 // UV: rated flow at the rated dose, lowest clarity (UVT) for that rating
 [[10, 3200, 120], [20, 3900, 160], [30, 5000, 230]].forEach(([q, p, w]) => add({ id: 'uvg' + q, kind: 'uv', name: `Generic, ${q} gpm`, gpm: q, dose: 40, uvt: 70, price: p, watts: w, ph: 1, cert: 'Assumes NSF/ANSI 55 Class A', src: 'Placeholder based on typical Class A units' }));
-const V = 'https://sfpuc.gov/sites/default/files/documents/SF_ONWS_Validated_UV_List_2023.pdf', E = 'https://espwaterproducts.com/collections/nsf-uv-systems', uv = (id, name, gpm, uvt, price, watts, src) => add({ id, kind: 'uv', name, gpm, dose: 40, uvt, price: price ?? null, watts: watts ?? null, cert: 'NSF/ANSI 55 Class A', src: src || V });
+const LU = 'https://rcworst.com/collections/all-191', V = 'https://sfpuc.gov/sites/default/files/documents/SF_ONWS_Validated_UV_List_2023.pdf', E = 'https://espwaterproducts.com/collections/nsf-uv-systems', uv = (id, name, gpm, uvt, price, watts, src) => add({ id, kind: 'uv', name, gpm, dose: 40, uvt, price: price ?? null, watts: watts ?? null, cert: 'NSF/ANSI 55 Class A', src: src || V });
+uv('lb021', 'Luminor LB6-021A', 1.6, 70, null, 14, LU); uv('lb031', 'Luminor LB6-031A', 2.2, 70, null, 20, LU); uv('lb061', 'Luminor LB6-061A', 3.4, 70, 1176.95, 30, 'https://www.prolampsales.com/products/luminor-lb6061a-blackcomb-uvc-water-purifier-34gpm-34inmnpt-inlet-outlet-nsfclassa'); uv('lb101', 'Luminor LB6-101A', 6.3, 70, null, 49, LU);
 uv('vq10', 'Viqua PRO10', 10, 70, 3170.5, 120, E); uv('vq20', 'Viqua PRO20', 20, 70, 3837.75, 160, E); uv('vq30', 'Viqua PRO30', 30, 70, 5027.75, 230, E);
 uv('hl15', 'UV Pure Hallett 15xs', 14.6, 75); uv('hl30', 'UV Pure Hallett 30', 27.4, 75); uv('lb401', 'Luminor LBH6-401A', 13, 70);
 [['16C', 20], ['26C', 50], ['38C', 100], ['48C', 130]].forEach(([m, q]) => uv('asv' + m, 'Aqua Treatment ASV-' + m, q, 50));
